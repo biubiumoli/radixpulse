@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "radixpulse"
+version = "1.0.0"
+description = "Deterministic, physically grounded Agentic KV-Cache trace corpus, replayer, and 3-tier memory hierarchy simulator."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.11"
+authors = [
+  {name = "RadixPulse Contributors"},
+]
+keywords = ["llm", "kv-cache", "radix-attention", "agentic-ai", "memory-hierarchy", "simulator"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+radixpulse = "radixpulse.cli:main"
+
+[tool.setuptools]
+packages = ["radixpulse"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

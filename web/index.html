@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RadixPulse — Agentic KV-Cache Trace Replayer &amp; 3-Tier Simulator</title>
+  <meta name="description" content="Deterministic 3-tier KV-cache trace replayer and multi-regime ablation instrument for agentic LLM workloads (L1 HBM / L2 DRAM / L3 NVMe)." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23F6F4EF'/%3E%3Crect x='3' y='3' width='26' height='26' fill='none' stroke='%2317191E' stroke-width='2'/%3E%3Crect x='7' y='7' width='18' height='4' fill='%23C83E2B'/%3E%3Crect x='7' y='14' width='14' height='4' fill='%231E4D8C'/%3E%3Crect x='7' y='21' width='9' height='4' fill='%23B07A22'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <!-- MASTHEAD (Zero boxed cards; Swiss editorial hairline grid) -->
+    <header class="masthead" role="banner">
+      <div class="masthead-left">
+        <p class="kicker" data-i18n="kicker">MODELSCOPE AI OPEN 2027 · 方向 3 推理经济性 · APACHE-2.0</p>
+        <h1 class="site-title">RadixPulse</h1>
+        <p class="site-subtitle" data-i18n="subtitle">Agentic 负载确定性 Trace 回放仪与三级 KV 缓存离线仿真器（Qwen2.5-32B BF16 · 4 MiB / Block）</p>
+      </div>
+      <div class="masthead-right">
+        <dl class="verify-strip" aria-label="Verification status">
+          <div>
+            <dt data-i18n="meta_runs">实测消融</dt>
+            <dd id="meta-runs-val">60 Runs · Seed 2027</dd>
+          </div>
+          <div>
+            <dt data-i18n="meta_tests">物理守恒测试</dt>
+            <dd id="meta-tests-val">67 Pytest · Pass</dd>
+          </div>
+          <div>
+            <dt data-i18n="meta_sanity">零共享反例</dt>
+            <dd id="meta-sanity-val">0.00% Hit · 0% Bias</dd>
+          </div>
+        </dl>
+          <div class="masthead-actions">
+            <button type="button" id="btn-method-modal" class="btn-utility" aria-haspopup="dialog" aria-controls="method-modal" data-i18n="btn_formulas">物理模型与守恒公式</button>
+            <button type="button" id="btn-lang-toggle" class="btn-utility" aria-label="Switch language">EN</button>
+          </div>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <!-- BAND 1: HERO INTERACTIVE 3-TIER REPLAYER (Single framed instrument viewport on left 8 cols; open editorial readouts on right 4 cols) -->
+      <section class="band band-hero" aria-labelledby="hero-heading">
+        <div class="band-head">
+          <div>
+            <span class="band-index">01</span>
+            <h2 id="hero-heading" data-i18n="band1_title">实时三级 KV 缓存层级与会话状态机回放仪</h2>
+          </div>
+          <p class="band-note" data-i18n="band1_note">同步步进 120 帧真实仿真轨迹 · 对比 L1 HBM（8 GiB）、L2 DRAM（16 GiB）与 L3 NVMe（256 GiB）</p>
+        </div>
+
+        <div class="control-bar" role="region" aria-label="Simulation controls">
+          <div class="control-group">
+            <span class="control-label" data-i18n="lbl_regime">工作负载场景（Regime）</span>
+            <div id="regime-tabs" class="segmented" role="tablist" aria-label="Workload regimes"></div>
+          </div>
+          <div class="control-group control-group-right">
+            <div class="inline-select">
+              <label for="primary-policy-select" class="control-label" data-i18n="lbl_primary">观测策略</label>
+              <select id="primary-policy-select" class="swiss-select">
+                <option value="PhaseGuard-KV">PhaseGuard-KV</option>
+                <option value="S3FIFO-Prefix">S3FIFO-Prefix</option>
+                <option value="RadixLRU">RadixLRU (SGLang HiCache)</option>
+                <option value="LRU">LRU</option>
+              </select>
+            </div>
+            <div class="inline-select">
+              <label for="baseline-policy-select" class="control-label" data-i18n="lbl_baseline">对照基线</label>
+              <select id="baseline-policy-select" class="swiss-select">
+                <option value="RadixLRU">RadixLRU (SGLang HiCache)</option>
+                <option value="S3FIFO-Prefix">S3FIFO-Prefix</option>
+                <option value="LRU">LRU</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-hero">
+          <!-- Single framed viewport in Band 1 -->
+          <div class="instrument-frame" aria-label="KV-cache oscilloscope and timeline replayer">
+            <div class="frame-header">
+              <div class="legend-inline">
+                <span class="swatch swatch-l1"></span><span data-i18n="leg_l1">L1 HBM 占用 (GiB)</span>
+                <span class="swatch swatch-pin"></span><span data-i18n="leg_pin">TOOL_WAIT 锁定 (上限 4.0 GiB)</span>
+                <span class="swatch swatch-l2"></span><span data-i18n="leg_l2">L2 DRAM 占用</span>
+                <span class="swatch swatch-l3"></span><span data-i18n="leg_l3">L3 累计读出 (实线观测 / 虚线基线)</span>
+                <span class="swatch swatch-shed"></span><span data-i18n="leg_shed">剪枝直收点</span>
+              </div>
+              <div class="frame-clock" id="replay-clock">t = 0.0 ms · Frame 1 / 120</div>
+            </div>
+
+            <div class="svg-stage" id="timeline-svg-wrap">
+              <svg id="timeline-svg" viewBox="0 0 840 310" role="img" aria-label="Three-tier KV cache occupancy and cumulative L3 read timeline"></svg>
+            </div>
+
+            <div class="event-inspector" aria-live="polite">
+              <div class="event-meta-row">
+                <span id="evt-badge" class="event-tag">LLM_STEP</span>
+                <span id="evt-session" class="mono-strong">sess_000 · main</span>
+                <span id="evt-phase" class="mono-muted">INIT_SYSTEM</span>
+                <span id="evt-ttft" class="mono-metric">TTFT 0.00 ms</span>
+              </div>
+
+              <div class="tier-bars-grid">
+                <div class="tier-bar-item">
+                  <div class="tier-bar-head">
+                    <span>L1 HBM</span>
+                    <span id="bar-l1-text" class="mono-num">0.00 / 8G</span>
+                  </div>
+                  <div class="bar-track">
+                    <div id="bar-l1-fill" class="bar-fill bar-l1"></div>
+                    <div id="bar-pin-fill" class="bar-fill bar-pin"></div>
+                    <div class="pin-limit-tick" title="50% Pin Budget Cap (4.0 GiB)"></div>
+                  </div>
+                </div>
+                <div class="tier-bar-item">
+                  <div class="tier-bar-head">
+                    <span>L2 DRAM</span>
+                    <span id="bar-l2-text" class="mono-num">0.00 / 16G</span>
+                  </div>
+                  <div class="bar-track">
+                    <div id="bar-l2-fill" class="bar-fill bar-l2"></div>
+                  </div>
+                </div>
+                <div class="tier-bar-item">
+                  <div class="tier-bar-head">
+                    <span data-i18n="lbl_step_blocks">本步命中</span>
+                    <span id="bar-step-text" class="mono-num">L1:0 L2:0 L3:0 R:0</span>
+                  </div>
+                  <div class="bar-track bar-track-segmented" id="bar-step-seg">
+                    <div id="seg-l1" class="seg-fill seg-l1"></div>
+                    <div id="seg-l2" class="seg-fill seg-l2"></div>
+                    <div id="seg-l3" class="seg-fill seg-l3"></div>
+                    <div id="seg-recomp" class="seg-fill seg-recomp"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="transport-bar">
+              <div class="transport-buttons">
+                <button type="button" id="btn-play" class="btn-transport btn-primary" data-i18n="btn_play">播放</button>
+                <button type="button" id="btn-step-prev" class="btn-transport" aria-label="Previous frame">-1</button>
+                <button type="button" id="btn-step-next" class="btn-transport" aria-label="Next frame">+1</button>
+                <button type="button" id="btn-reset" class="btn-transport" data-i18n="btn_reset">重置</button>
+                <button type="button" id="btn-speed" class="btn-transport mono-num" aria-label="Playback speed">1x</button>
+              </div>
+              <div class="scrubber-wrap">
+                <label for="timeline-scrubber" class="sr-only">Scrub timeline frame</label>
+                <input type="range" id="timeline-scrubber" min="0" max="119" value="0" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Open Swiss editorial readout column (NO outer card border) -->
+          <aside class="hero-readouts" aria-label="Regime summary telemetry">
+            <div class="readout-block">
+              <p class="readout-label" data-i18n="kpi_p95">首字延迟 TTFT P95</p>
+              <div class="readout-row">
+                <span id="kpi-p95-val" class="readout-figure">—</span>
+                <span id="kpi-p95-delta" class="readout-delta">—</span>
+              </div>
+              <p id="kpi-p95-sub" class="readout-sub">—</p>
+            </div>
+
+            <div class="readout-block">
+              <p class="readout-label" data-i18n="kpi_l1">L1 GPU HBM 命中率</p>
+              <div class="readout-row">
+                <span id="kpi-l1-val" class="readout-figure">—</span>
+                <span id="kpi-l1-delta" class="readout-delta">—</span>
+              </div>
+              <p id="kpi-l1-sub" class="readout-sub">—</p>
+            </div>
+
+            <div class="readout-block">
+              <p class="readout-label" data-i18n="kpi_l3">L3 NVMe 读出量与读放大</p>
+              <div class="readout-row">
+                <span id="kpi-l3-val" class="readout-figure">—</span>
+                <span id="kpi-l3-delta" class="readout-delta">—</span>
+              </div>
+              <p id="kpi-l3-sub" class="readout-sub">—</p>
+            </div>
+
+            <div class="readout-block">
+              <p class="readout-label" data-i18n="kpi_mech">因果编排代价与回收实测</p>
+              <dl class="mini-kv-list">
+                <div><dt data-i18n="lbl_shed">剪枝直接回收 (Shed)</dt><dd id="kpi-shed-val" class="mono-num">—</dd></div>
+                <div><dt data-i18n="lbl_pf">异步预取 DMA (Prefetch)</dt><dd id="kpi-pf-val" class="mono-num">—</dd></div>
+                <div><dt data-i18n="lbl_pf_waste">未消费预取浪费率</dt><dd id="kpi-pf-waste-val" class="mono-num">—</dd></div>
+                <div><dt data-i18n="lbl_mean">平均 TTFT (Mean)</dt><dd id="kpi-mean-val" class="mono-num">—</dd></div>
+              </dl>
+            </div>
+
+            <div class="diagnosis-block">
+              <p class="readout-label" data-i18n="lbl_diag">物理机理诊断</p>
+              <p id="regime-diagnosis" class="diagnosis-text">—</p>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- BAND 2: ASYMMETRIC 7:5 PARETO FRONTIER & L1 CAPACITY SCALING (1 framed chart left, open column right) -->
+      <section class="band band-analysis" aria-labelledby="analysis-heading">
+        <div class="band-head">
+          <div>
+            <span class="band-index">02</span>
+            <h2 id="analysis-heading" data-i18n="band2_title">帕累托前沿与 L1 HBM 容量敏感度扫描</h2>
+          </div>
+          <p class="band-note" data-i18n="band2_note">左下角为帕累托最优（更低 TTFT P95、更低 L3 读放大）· 右侧展示 4 / 8 / 16 / 32 GiB 容量收敛曲线</p>
+        </div>
+
+        <div class="grid-asymmetric">
+          <!-- Single framed chart in Band 2 -->
+          <div class="instrument-frame">
+            <div class="frame-header">
+              <span class="frame-title" id="pareto-title">Pareto Frontier · TTFT P95 (ms) vs L3 Read Amplification</span>
+              <span class="mono-muted" id="pareto-regime-tag">—</span>
+            </div>
+            <div class="svg-stage">
+              <svg id="pareto-svg" viewBox="0 0 680 340" role="img" aria-label="Pareto scatter chart of TTFT P95 versus L3 Read Amplification"></svg>
+            </div>
+            <div class="pareto-footnote" id="pareto-hover-readout" data-i18n="pareto_hint">悬停或点击散点查看单策略完整字节与延迟账本。</div>
+          </div>
+
+          <!-- Open right column (NO card border) -->
+          <div class="sweep-column">
+            <div class="sweep-header">
+              <div>
+                <h3 class="sub-heading" data-i18n="sweep_title">L1 容量扫描（mixed_production_diurnal）</h3>
+                <p class="sub-caption" data-i18n="sweep_sub">固定 L2 = 16 GiB / L3 = 256 GiB，扫描 L1 ∈ {4, 8, 16, 32} GiB</p>
+              </div>
+              <div class="segmented segmented-compact" id="sweep-metric-tabs" role="tablist" aria-label="Sweep metric">
+                <button type="button" class="seg-btn active" data-metric="ttft_p95_ms" role="tab" aria-selected="true">P95 ms</button>
+                <button type="button" class="seg-btn" data-metric="l3_read_gib" role="tab" aria-selected="false">L3 GiB</button>
+                <button type="button" class="seg-btn" data-metric="l1_hit_rate" role="tab" aria-selected="false">L1 Hit %</button>
+              </div>
+            </div>
+
+            <div class="svg-stage svg-stage-open">
+              <svg id="sweep-svg" viewBox="0 0 480 235" role="img" aria-label="L1 HBM capacity scaling chart across 4, 8, 16, and 32 GiB"></svg>
+            </div>
+
+            <div class="budget-selector">
+              <span class="control-label" data-i18n="lbl_l1_budget">检视 L1 容量点</span>
+              <div id="l1-budget-buttons" class="segmented segmented-compact" role="group" aria-label="L1 capacity inspect">
+                <button type="button" class="seg-btn" data-gib="4">4 GiB</button>
+                <button type="button" class="seg-btn active" data-gib="8">8 GiB</button>
+                <button type="button" class="seg-btn" data-gib="16">16 GiB</button>
+                <button type="button" class="seg-btn" data-gib="32">32 GiB</button>
+              </div>
+            </div>
+
+            <div id="sweep-readout-table" class="sweep-mini-table"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BAND 3: COMPLETE 30-RUN ABLATION LEDGER + PATHOLOGICAL ZERO-SHARING SANITY -->
+      <section class="band band-ledger" aria-labelledby="ledger-heading">
+        <div class="band-head">
+          <div>
+            <span class="band-index">03</span>
+            <h2 id="ledger-heading" data-i18n="band3_title">30 组消融全量账本与零共享反例验证</h2>
+          </div>
+          <div class="ledger-controls">
+            <label for="table-regime-filter" class="control-label" data-i18n="lbl_filter">筛选场景</label>
+            <select id="table-regime-filter" class="swiss-select">
+              <option value="ALL" data-i18n="opt_all_regimes">全部 5 类生产负载 (30 组)</option>
+            </select>
+            <label for="table-sort-select" class="control-label" data-i18n="lbl_sort">排序</label>
+            <select id="table-sort-select" class="swiss-select">
+              <option value="default" data-i18n="sort_default">默认顺序</option>
+              <option value="ttft_p95_ms" data-i18n="sort_p95">TTFT P95 升序</option>
+              <option value="l1_hit_rate" data-i18n="sort_l1">L1 命中率降序</option>
+              <option value="l3_read_gib" data-i18n="sort_l3">L3 读出量升序</option>
+            </select>
+          </div>
+        </div>
+
+        <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整 12 列实测指标 →</p>
+        <div class="table-scroll">
+          <table class="swiss-table" id="ablation-table">
+            <thead>
+              <tr>
+                <th data-i18n="th_regime">负载场景</th>
+                <th data-i18n="th_policy">策略</th>
+                <th class="num">L1 Hit</th>
+                <th class="num">L2 Hit</th>
+                <th class="num">L3 Hit</th>
+                <th class="num">Recomp</th>
+                <th class="num">TTFT Mean</th>
+                <th class="num">TTFT P95</th>
+                <th class="num">L3 Read</th>
+                <th class="num">L3 Amp</th>
+                <th class="num">Shed</th>
+                <th class="num">Prefetch</th>
+              </tr>
+            </thead>
+            <tbody id="ablation-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="sanity-strip" aria-labelledby="sanity-heading">
+          <div class="sanity-head">
+            <h3 id="sanity-heading" class="sub-heading" data-i18n="sanity_title">病态零共享反例校验（zero_sharing_random · RSI-010 防虚假加速门禁）</h3>
+            <p class="sub-caption" data-i18n="sanity_desc">80 条完全独立随机前缀请求：全部 6 种策略必须严格收敛至 0.00% 命中率、100.00% 重算与完全一致的 TTFT P95，杜绝任何非因果或伪前缀命中。</p>
+          </div>
+          <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整 12 列实测指标 →</p>
+        <div class="table-scroll">
+            <table class="swiss-table swiss-table-compact">
+              <thead>
+                <tr>
+                  <th data-i18n="th_policy">策略</th>
+                  <th class="num">L1 Hit</th>
+                  <th class="num">Total Prefix Hit</th>
+                  <th class="num">Recompute</th>
+                  <th class="num">TTFT Mean</th>
+                  <th class="num">TTFT P95</th>
+                  <th class="num">L3 Read</th>
+                  <th class="num" data-i18n="th_verdict">物理校验</th>
+                </tr>
+              </thead>
+              <tbody id="sanity-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer" role="contentinfo">
+      <div class="footer-left">
+        <strong>RadixPulse v1.0</strong> · Apache-2.0 · Qwen2.5-32B-Instruct BF16 (64L × 8 KV Heads × 128d × 2B = 256 KiB/tok, 16 tok/block = 4 MiB/block)
+      </div>
+      <div class="footer-right">
+        <span data-i18n="footer_repro">零外部运行依赖 · 确定性复现：<code>python3 -m radixpulse.cli benchmark --seed 2027 --verify-invariants</code></span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ACCESSIBLE METHOD & PHYSICAL FORMULAS MODAL (RSI-012 Escape / Tab / Space isolation) -->
+  <div id="method-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title" hidden>
+    <div class="modal-sheet" tabindex="-1">
+      <div class="modal-header">
+        <div>
+          <p class="kicker">PHYSICAL MODEL &amp; CONSERVATION INVARIANTS</p>
+          <h2 id="modal-title" data-i18n="modal_title">物理参数、时延方程与严格守恒律</h2>
+        </div>
+        <button type="button" id="btn-modal-close" class="btn-utility" aria-label="Close modal">Esc · 关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="formula-grid">
+          <div class="formula-section">
+            <h3 data-i18n="mod_h1">1. Qwen2.5-32B BF16 精确 KV 字节量纲</h3>
+            <p class="mono-code">kv_bytes_per_token = 2 × 64 × 8 × 128 × 2 B = 262,144 B (256 KiB)</p>
+            <p class="mono-code">kv_bytes_per_block = 16 × 262,144 B = 4,194,304 B (4 MiB)</p>
+            <p data-i18n="mod_p1">默认硬件切片：L1 GPU HBM = 8 GiB（2,048 块），L2 锁页 Host DRAM = 16 GiB（4,096 块，PCIe Gen5 全双工 H2D 32 GB/s，固定开销 0.35 ms），L3 本地 NVMe SSD = 256 GiB（65,536 块，6 GB/s，固定开销 1.80 ms），Prefill = 12,000 tok/s，基础首字解码步 = 12.0 ms。</p>
+          </div>
+          <div class="formula-section">
+            <h3 data-i18n="mod_h2">2. 因果前缀寻址与串行总线 TTFT 方程</h3>
+            <p class="mono-code">prefix_key[i] = SHA256(prefix_key[i-1] || chunk_id[i])[:20]</p>
+            <p class="mono-code">TTFT = 12.0 ms + max(l2_stall_ms, l3_stall_ms) + (uncached_tokens / 12000) × 1000</p>
+            <p data-i18n="mod_p2">严格遵循 Transformer 因果注意力：沿 L1 ∪ L2 ∪ L3 匹配最长连续前缀，首个全层缺失块即终止匹配并从该处重算；PCIe 与 NVMe 均维护单调总线空闲时钟，异步预取与请求回载共享同一 PCIe 通道，未完成 DMA 计入剩余时延。</p>
+          </div>
+          <div class="formula-section">
+            <h3 data-i18n="mod_h3">3. 四项刚性不变量（全 60 组每步验证）</h3>
+            <ul class="invariant-list">
+              <li data-i18n="inv_1"><strong>字节守恒</strong>：任意事件步 t，三级均严格满足 <code>0 ≤ used_bytes == len(blocks) × 4 MiB ≤ capacity_bytes</code>。</li>
+              <li data-i18n="inv_2"><strong>层级互斥</strong>：任意 <code>prefix_key</code> 同一时刻至多驻留于 L1 / L2 / L3 之一，零重复占位。</li>
+              <li data-i18n="inv_3"><strong>引用计数零泄漏</strong>：活跃请求执行期间对完整前缀加锁，步末归零；Radix 策略每步验证父节点层级始终不低于子节点。</li>
+              <li data-i18n="inv_4"><strong>零未来偷看</strong>：修改任意 <code>t &gt; t_cut</code> 未来事件后，<code>t ≤ t_cut</code> 全部状态与延迟比特级一致；<code>TOOL_WAIT</code> 仅使用带噪先验且全局锁定硬顶 ≤ 50% L1。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
