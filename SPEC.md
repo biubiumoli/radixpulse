@@ -64,7 +64,7 @@ Every simulation run now exports:
 - `shed_reuse_recompute_bytes`: Bytes recomputed due to a pruned/shed block being requested again later (`0.000 GiB` across all verified runs).
 - `policy_diagnostics`: Online $\lambda_{L1}$, $\lambda_{\text{ref}}$, $Q_\rho$, EWMA L1 turnover, online prefetch waste rate, dynamic pin budget ratio, and per-block `saved_l2` / `saved_l3`.
 
-## 6. Reproducible Benchmark Suite (`199` Invocations / `174` Summary Records) & Verification Gate (`101` Tests)
+## 6. Reproducible Benchmark Suite (`199` Invocations / `174` Summary Records) & Verification Gate (`116` Tests)
 
 `python3 -m radixpulse.cli benchmark --output-dir results --seed 2027 --verify-invariants` executes **`199` simulation invocations** producing **`174` JSON summary records**:
 1. **78 Core Per-Step Verified Invocations (`78` records)**: `30` primary ablation (`L1 = 8 GiB`) + `24` L1 capacity sweep (`4/8/16/32 GiB`) + `6` `zero_sharing_random` sanity + `5` Mooncake FAST'25 schema self-roundtrip + `3` paired `hooks-off` + `10` imperfect-signal robustness (`results/imperfect_signal_ablation.csv`).

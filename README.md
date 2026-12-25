@@ -38,7 +38,7 @@ python3 scripts/verify_web_e2e.py --web-dir web --fps-seconds 30
 
 Or run `./reproduce.sh` to execute Steps 1–4 end-to-end.
 
-## Core Architecture & Physical Invariants (v3.0)
+## Core Architecture & Physical Invariants (v4.0)
 
 1. **Canonical Chained Radix Prefix Addressing**: `prefix_key[i] = SHA256(prefix_key[i-1] || chunk_id[i])[:20]`. Longest contiguous prefix matching across `L1 U L2 U L3` stops at the first total miss and recomputes the suffix.
 2. **Immutable KV Content-Addressed L3 Residency (`resident_in_l3`)**: Blocks already persisted on L3 skip redundant `l3_write_bytes` accumulation and NVMe writeback bus queuing (`l3_clean_relink_bytes`) on subsequent `L2 -> L3` demotions.

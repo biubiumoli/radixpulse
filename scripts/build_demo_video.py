@@ -585,9 +585,9 @@ def main() -> int:
               };
               window.RadixPulseApp.setExternalClockMode(true);
               window.RadixPulseApp.setPlaying(true);
-              window.RadixPulseApp.setSpeed(1.25);
+              window.RadixPulseApp.setSpeed(0.48);
               window.RadixPulseApp.setRegime('mixed_production_diurnal');
-              window.RadixPulseApp.setFrame(104);
+              window.RadixPulseApp.setFrame(84);
             }""")
 
             frame_counter = [0]
@@ -604,24 +604,24 @@ def main() -> int:
                 return composed
 
             # =================================================================
-            # ACT 1: Hero Crisis Race + Spotlight Zoom on Right PhaseGuard Tree
+            # ACT 1: Hero Crisis Race (stays strictly inside dramatic crisis 84..147, ZERO 0.0% wrap)
             # =================================================================
             print(f"[Act 1] Hero Crisis Race (frames 0..{f_act1_end})")
             for f in range(0, f_act1_end):
                 page.evaluate("(dt) => window.RadixPulseApp.stepVisualClock(dt)", DT_MS)
                 frac = f / max(1, f_act1_end - 1)
-                if frac < 0.44:
-                    u = ease_in_out(frac / 0.44)
-                    emit_spotlight(0.50, 0.50, lerp(1.00, 1.07, u), "PhaseGuard-KV · 实时显存竞速")
-                elif frac < 0.62:
-                    u = ease_in_out((frac - 0.44) / 0.18)
-                    emit_spotlight(lerp(0.50, 0.69, u), lerp(0.50, 0.67, u), lerp(1.07, 1.78, u), "PhaseGuard-KV · 实时显存竞速")
+                if frac < 0.48:
+                    u = ease_in_out(frac / 0.48)
+                    emit_spotlight(0.50, 0.50, lerp(1.00, 1.06, u), "PhaseGuard-KV · 实时显存竞速")
+                elif frac < 0.72:
+                    u = ease_in_out((frac - 0.48) / 0.24)
+                    emit_spotlight(lerp(0.50, 0.58, u), lerp(0.50, 0.62, u), lerp(1.06, 1.32, u), "PhaseGuard-KV · 实时显存竞速")
                 else:
-                    u = (frac - 0.62) / 0.38
-                    emit_spotlight(lerp(0.69, 0.64, u), lerp(0.67, 0.72, u), lerp(1.78, 1.66, u), "PhaseGuard-KV · 实时显存竞速")
+                    u = (frac - 0.72) / 0.28
+                    emit_spotlight(lerp(0.58, 0.52, u), lerp(0.62, 0.54, u), lerp(1.32, 1.12, u), "PhaseGuard-KV · 实时显存竞速")
 
             # =================================================================
-            # ACT 2: Tab 01 What-If Physics Sandbox & Live 1.094 GB/s Flip
+            # ACT 2: Tab 01 What-If Physics Sandbox & Live 1.094 GB/s Flip (full-bounds uncropped!)
             # =================================================================
             act2_len = f_act2_end - f_act1_end
             print(f"[Act 2] Interactive What-If Sandbox & L3 Flip (frames {f_act1_end}..{f_act2_end})")
@@ -629,27 +629,27 @@ def main() -> int:
               window.RadixPulseApp.setPlaying(false);
               window.RadixPulseApp.setTab('sandbox');
               window.RadixPulseApp.setSandbox({ model: 'qwen25_7b_bf16', l1Gib: 1.75, l3BwGbS: 2.35, toolWaitS: 2.5, autoBypassL3: false });
-              const y = Math.max(0, document.querySelector('#workbench-tabs').getBoundingClientRect().top + window.scrollY - 6);
+              const y = Math.max(0, document.querySelector('#panel-sandbox').getBoundingClientRect().top + window.scrollY - 10);
               window.scrollTo(0, y);
             }""")
             act2_marks: set[str] = set()
             for i in range(act2_len):
                 frac = i / max(1, act2_len - 1)
                 if frac < 0.38:
-                    # Drag L3 BW smoothly from 2.35 -> 0.33 GB/s right across 1.094 GB/s red break-even!
+                    # Drag L3 BW smoothly from 2.35 -> 0.331 GB/s across 1.094 GB/s break-even; keep ALL sliders + bottom P95 cards in frame!
                     u = ease_in_out(frac / 0.38)
-                    bw = lerp(2.35, 0.33, ease_in_out(min(1.0, frac / 0.30)))
+                    bw = lerp(2.35, 0.331, ease_in_out(min(1.0, frac / 0.30)))
                     page.evaluate("(v) => window.RadixPulseApp.setSandbox({ l3BwGbS: v })", bw)
-                    emit_spotlight(lerp(0.50, 0.52, u), lerp(0.46, 0.45, u), lerp(1.06, 1.56, min(1.0, u * 1.4)), "1.094 GB/s · 慢盘倒挂临界")
+                    emit_spotlight(0.50, lerp(0.49, 0.51, u), lerp(1.00, 1.08, u), "1.094 GB/s · 慢盘倒挂临界")
                 elif frac < 0.64:
-                    # Flip Auto-Bypass Slow L3 OFF -> ON right at frac=0.45 and show instant crimson -> emerald flip!
+                    # Flip Auto-Bypass Slow L3 OFF -> ON right at frac=0.45 so viewers clearly see 34.2 s -> 114.8 ms collapse!
                     u = (frac - 0.38) / 0.26
                     if frac >= 0.45 and "bypass_on" not in act2_marks:
                         act2_marks.add("bypass_on")
                         page.evaluate("() => window.RadixPulseApp.setSandbox({ autoBypassL3: true })")
-                    emit_spotlight(lerp(0.52, 0.56, u), lerp(0.45, 0.50, u), lerp(1.56, 1.48, u), "1.094 GB/s · 慢盘倒挂临界")
+                    emit_spotlight(0.50, lerp(0.51, 0.52, u), lerp(1.08, 1.11, ease_in_out(u)), "1.094 GB/s · 慢盘倒挂临界")
                 else:
-                    # Pull back smoothly, switch to Qwen2.5-32B, sweep L1 (4 -> 16 -> 8 GiB) & Tool-Wait (1.5 -> 5.0 s)!
+                    # Switch to Qwen2.5-32B, sweep L1 (4 -> 16 -> 8 GiB) & Tool-Wait (1.8 -> 5.2 s), full-bounds clear view!
                     u = (frac - 0.64) / 0.36
                     if "m32b" not in act2_marks:
                         act2_marks.add("m32b")
@@ -657,59 +657,55 @@ def main() -> int:
                     l1_v = lerp(4.0, 16.0, ease_in_out(min(1.0, u / 0.55))) if u < 0.55 else lerp(16.0, 8.0, ease_in_out((u - 0.55) / 0.45))
                     wait_v = lerp(1.8, 5.2, ease_in_out(u))
                     page.evaluate("([l1, w]) => window.RadixPulseApp.setSandbox({ l1Gib: l1, toolWaitS: w })", [l1_v, wait_v])
-                    emit_spotlight(lerp(0.56, 0.50, min(1.0, u * 2.2)), lerp(0.50, 0.52, min(1.0, u * 2.2)), lerp(1.48, 1.08, min(1.0, u * 2.0)), "1.094 GB/s · 慢盘倒挂临界")
+                    emit_spotlight(0.50, lerp(0.52, 0.50, min(1.0, u * 2.0)), lerp(1.11, 1.02, min(1.0, u * 2.0)), "1.094 GB/s · 慢盘倒挂临界")
 
             # =================================================================
-            # ACT 3: Tab 02 Real NVIDIA A100-40GB + vLLM 100% KV-Wall Eviction
+            # ACT 3: Tab 02 Real NVIDIA A100-40GB + vLLM 100% KV-Wall Eviction (full-width uncropped!)
             # =================================================================
             act3_len = f_act3_end - f_act2_end
             print(f"[Act 3] Real A100-40GB vLLM 100% KV-Wall Eviction Proof (frames {f_act2_end}..{f_act3_end})")
             page.evaluate("""() => {
               window.RadixPulseApp.setTab('realgpu');
-              const y = Math.max(0, document.querySelector('#workbench-tabs').getBoundingClientRect().top + window.scrollY - 6);
+              const y = Math.max(0, document.querySelector('#panel-realgpu').getBoundingClientRect().top + window.scrollY - 12);
               window.scrollTo(0, y);
             }""")
             for i in range(act3_len):
                 frac = i / max(1, act3_len - 1)
-                if frac < 0.28:
-                    u = ease_in_out(frac / 0.28)
-                    emit_spotlight(0.50, lerp(0.42, 0.48, u), lerp(1.02, 1.12, u), "真机 A100 · vLLM 驱逐实测")
-                elif frac < 0.64:
-                    # Spotlight zoom onto top comparison bars (Agent Resume P95 -72.5% -> Agent Evictions 1200 -> 0)
-                    u = ease_in_out((frac - 0.28) / 0.36)
-                    z = lerp(1.12, 1.74, min(1.0, u * 2.2))
-                    emit_spotlight(lerp(0.32, 0.70, u), 0.62, z, "真机 A100 · vLLM 驱逐实测")
+                if frac < 0.35:
+                    u = ease_in_out(frac / 0.35)
+                    emit_spotlight(0.50, lerp(0.46, 0.50, u), lerp(1.00, 1.09, u), "真机 A100 · vLLM 驱逐实测")
+                elif frac < 0.70:
+                    u = ease_in_out((frac - 0.35) / 0.35)
+                    emit_spotlight(0.50, lerp(0.50, 0.56, u), lerp(1.09, 1.16, u), "真机 A100 · vLLM 驱逐实测")
                 else:
-                    # Smooth glide across bottom bars (GPU Prefix Hit +22.66 pp -> Honest Filler -2.7%)
-                    u = ease_in_out((frac - 0.64) / 0.36)
-                    emit_spotlight(lerp(0.30, 0.70, u), 0.78, lerp(1.74, 1.62, u), "真机 A100 · vLLM 驱逐实测")
+                    u = ease_in_out((frac - 0.70) / 0.30)
+                    emit_spotlight(0.50, lerp(0.56, 0.52, u), lerp(1.16, 1.08, u), "真机 A100 · vLLM 驱逐实测")
 
             # =================================================================
-            # ACT 4: 0.04 pp Calibration & Tab 04 Honest Cost Trade-Off Ledger
+            # ACT 4: 0.04 pp Calibration & Tab 04 Honest Cost Trade-Off Ledger (full-width uncropped!)
             # =================================================================
             act4_len = f_act4_end - f_act3_end
             print(f"[Act 4] 0.04 pp Calibration & Solved X -> Caused Y Ledger (frames {f_act3_end}..{f_act4_end})")
-            y_cal = page.evaluate("() => Math.max(0, document.querySelector('#gpu-cal-block').getBoundingClientRect().top + window.scrollY - 34)")
-            y_wb = page.evaluate("() => Math.max(0, document.querySelector('#workbench-tabs').getBoundingClientRect().top + window.scrollY - 6)")
+            y_cal = page.evaluate("() => Math.max(0, document.querySelector('#gpu-cal-block').getBoundingClientRect().top + window.scrollY - 22)")
+            y_wb = page.evaluate("() => Math.max(0, document.querySelector('#panel-realgpu').getBoundingClientRect().top + window.scrollY - 12)")
             act4_switched = False
             for i in range(act4_len):
                 frac = i / max(1, act4_len - 1)
                 if frac < 0.48:
                     u = ease_in_out(frac / 0.48)
-                    # Smooth scroll to hardware microbenchmarks & 0.04 pp calibration scope note
-                    page.evaluate("(y) => window.scrollTo(0, y)", lerp(y_wb, y_cal, min(1.0, u * 2.0)))
-                    emit_spotlight(lerp(0.36, 0.66, u), lerp(0.46, 0.56, u), lerp(1.12, 1.54, min(1.0, u * 1.8)), "0.04 pp 校准 · 边界全透明")
+                    page.evaluate("(y) => window.scrollTo(0, y)", lerp(y_wb, y_cal, min(1.0, u * 1.8)))
+                    emit_spotlight(0.50, lerp(0.48, 0.52, u), lerp(1.02, 1.12, u), "0.04 pp 校准 · 边界全透明")
                 else:
                     if not act4_switched:
                         act4_switched = True
                         page.evaluate("""() => {
                           window.RadixPulseApp.setTab('ledger');
                           window.RadixPulseApp.setLedgerSubtab('cost');
-                          const y = Math.max(0, document.querySelector('#workbench-tabs').getBoundingClientRect().top + window.scrollY - 6);
+                          const y = Math.max(0, document.querySelector('#panel-ledger').getBoundingClientRect().top + window.scrollY - 14);
                           window.scrollTo(0, y);
                         }""")
                     u = ease_in_out((frac - 0.48) / 0.52)
-                    emit_spotlight(lerp(0.38, 0.64, u), lerp(0.50, 0.64, u), lerp(1.16, 1.52, min(1.0, u * 1.6)), "0.04 pp 校准 · 边界全透明")
+                    emit_spotlight(0.50, lerp(0.46, 0.52, u), lerp(1.02, 1.10, u), "0.04 pp 校准 · 边界全透明")
 
             # =================================================================
             # ACT 5: Clean CLI Terminal -> Crossfade Back to Live Hero Console

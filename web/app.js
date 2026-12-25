@@ -296,14 +296,17 @@
       blockTokens: 16,
       prefillTps: 19076.2, // Measured on Vertex Spot NVIDIA A100-40GB
       recompMult: 1.0,
-      pcieGbS: 12.34, // Measured pinned H2D on A100-40GB
-      pcieOverheadMs: 0.33,
-      l3OverheadMs: 0.72,
+      pcieGbS: 12.339, // Measured pinned H2D on A100-40GB (real_gpu_calibration.json)
+      pcieOverheadMs: 0.01747, // Measured H2D fixed overhead (0.0918 ms/blk -> 9.1x faster than recompute)
+      l3OverheadMs: 0.3276, // Measured pd-ssd fixed overhead (3.19 ms/blk @ 0.331 GB/s -> 3.8x slower)
       defaultL1Gib: 1.75, // Token-equivalent wall (2,048 blocks = 32,768 tokens)
       refWallGib: 1.75,
       refL3GbS: 1.5,
-      anchorRl2TierP95: 162.35,
-      anchorPg2TierP95: 115.02,
+      refSlowL3GbS: 0.331,
+      anchorRl2TierP95: 162.07,
+      anchorPg2TierP95: 114.83,
+      anchorRlSlow3TierP95: 34155.17,
+      anchorPgSlow3TierP95: 10661.42,
       anchorRlFastP95: 382.1,
       anchorPgFastP95: 76.2,
     },
@@ -314,8 +317,8 @@
       prefillTps: 12000.0,
       recompMult: 1.0,
       pcieGbS: 32.0,
-      pcieOverheadMs: 0.35,
-      l3OverheadMs: 1.8,
+      pcieOverheadMs: 0.02,
+      l3OverheadMs: 0.35,
       defaultL1Gib: 8.0,
       refWallGib: 8.0,
       refL3GbS: 6.0,
@@ -331,8 +334,8 @@
       prefillTps: 16000.0,
       recompMult: 1.65,
       pcieGbS: 32.0,
-      pcieOverheadMs: 0.35,
-      l3OverheadMs: 1.8,
+      pcieOverheadMs: 0.02,
+      l3OverheadMs: 0.35,
       defaultL1Gib: 2.11, // 2,048 blocks * 1,080 KiB
       refWallGib: 2.11,
       refL3GbS: 1.5,
@@ -376,7 +379,7 @@
     sandbox: {
       model: "qwen25_7b_bf16",
       l1Gib: 1.75,
-      l3BwGbS: 0.33,
+      l3BwGbS: 0.331,
       toolWaitS: 2.5,
       autoBypassL3: false,
       activeControl: "l3",
@@ -643,7 +646,7 @@
     if (state.lang === "zh") {
       switch (regime) {
         case "multi_turn_tool_loop":
-          return `24 路并发 SWE-Agent 在 0.7–4.2s 工具等待期易被单轮扫描冲入 L3（RadixLRU 读出 ${fmtNum(radix.l3_read_gib, 2)} GiB、写回叠加读放大触发 NVMe 队列积压）。PhaseGuard-KV v3 凭在线阴影价格 λ_L1、动态软锁预算与三道门因果预取（${fmtNum(pg.prefetch_gib, 2)} GiB DMA，浪费 ${pfWaste}%）将 L3 读出压低 ${l3Drop}%（至 ${fmtNum(pg.l3_read_gib, 2)} GiB），TTFT P95 降低 ${fmtNum(p95Drop, 1)}%。`;
+          return `24 路并发 SWE-Agent 在 0.7–4.2s 工具等待期易被单轮扫描冲入 L3（RadixLRU 读出 ${fmtNum(radix.l3_read_gib, 2)} GiB、写回叠加读放大触发 NVMe 队列积压）。PhaseGuard-KV 凭在线阴影价格 λ_L1、动态软锁预算与三道门因果预取（${fmtNum(pg.prefetch_gib, 2)} GiB DMA，浪费 ${pfWaste}%）将 L3 读出压低 ${l3Drop}%（至 ${fmtNum(pg.l3_read_gib, 2)} GiB），TTFT P95 降低 ${fmtNum(p95Drop, 1)}%。`;
         case "fanout_subagent_tree":
           return `S3FIFO-Prefix 因 10% 试用队列在子 Agent 到达前过早驱逐父主干，导致 L3 读出升至 ${fmtNum(s3.l3_read_gib, 2)} GiB；RadixLRU 同样因 L3 读写竞争产生尾部拥塞。PhaseGuard-KV 凭 SUBAGENT_FANOUT 主干热度将 L1 命中推高 +${fmtNum(l1Gain, 1)}pp 并清零 L3 读取（预取浪费 ${pfWaste}%，P95 降低 ${fmtNum(p95Drop, 1)}%）。`;
         case "rag_shared_corpus":
@@ -657,7 +660,7 @@
 
     switch (regime) {
       case "multi_turn_tool_loop":
-        return `24 concurrent SWE agents waiting 0.7–4.2s get washed into L3 by scans under RadixLRU (${fmtNum(radix.l3_read_gib, 2)} GiB L3 read plus writeback queueing). PhaseGuard-KV v3 pairs online shadow-price λ_L1 dynamic pinning with 3-gate causal async DMA (${fmtNum(pg.prefetch_gib, 2)} GiB prefetch, ${pfWaste}% wasted) to cut L3 reads by ${l3Drop}% (to ${fmtNum(pg.l3_read_gib, 2)} GiB) and TTFT P95 by ${fmtNum(p95Drop, 1)}%.`;
+        return `24 concurrent SWE agents waiting 0.7–4.2s get washed into L3 by scans under RadixLRU (${fmtNum(radix.l3_read_gib, 2)} GiB L3 read plus writeback queueing). PhaseGuard-KV pairs online shadow-price λ_L1 dynamic pinning with 3-gate causal async DMA (${fmtNum(pg.prefetch_gib, 2)} GiB prefetch, ${pfWaste}% wasted) to cut L3 reads by ${l3Drop}% (to ${fmtNum(pg.l3_read_gib, 2)} GiB) and TTFT P95 by ${fmtNum(p95Drop, 1)}%.`;
       case "fanout_subagent_tree":
         return `S3FIFO-Prefix ejects parent trunks from its 10% probationary queue before children arrive (${fmtNum(s3.l3_read_gib, 2)} GiB L3 read), while RadixLRU stalls on shared NVMe read/write queuing. PhaseGuard-KV protects trunks via SUBAGENT_FANOUT heat (+${fmtNum(l1Gain, 1)}pp L1 hit, ${fmtNum(pg.l3_read_gib, 2)} GiB L3 read; ${pfWaste}% prefetch waste, P95 -${fmtNum(p95Drop, 1)}%).`;
       case "rag_shared_corpus":
@@ -2513,7 +2516,7 @@
   function resetSandboxToA100() {
     state.sandbox.model = "qwen25_7b_bf16";
     state.sandbox.l1Gib = 1.75;
-    state.sandbox.l3BwGbS = 0.33;
+    state.sandbox.l3BwGbS = 0.331;
     state.sandbox.toolWaitS = 2.5;
     state.sandbox.autoBypassL3 = false;
     setActiveSandboxControl("l3");
@@ -2556,8 +2559,8 @@
     const minBw = 0.20;
     const maxBw = 8.00;
     const blockBytes = m.kvBpt * m.blockTokens;
-    const msAtBw = (bw) => (blockBytes / (bw * 1e9)) * 1000.0 + l2BlkMs;
-    const maxY = Math.max(recompBlkMs * 3.4, Math.min(recompBlkMs * 5.2, msAtBw(0.30) * 1.15));
+    const msAtBw = (bw) => (blockBytes / (bw * 1e9)) * 1000.0 + (m.l3OverheadMs || 0) + l2BlkMs;
+    const maxY = Math.max(recompBlkMs * 3.8, Math.min(recompBlkMs * 5.2, msAtBw(0.30) * 1.12));
 
     const xOf = (bw) => padL + ((Math.max(minBw, Math.min(maxBw, bw)) - minBw) / (maxBw - minBw)) * plotW;
     const yOf = (ms) => padT + plotH - (Math.min(maxY, Math.max(0, ms)) / maxY) * plotH;
@@ -2622,21 +2625,22 @@
     bypassBtn.setAttribute("aria-checked", String(sb.autoBypassL3));
     bypassBtn.classList.toggle("is-on", sb.autoBypassL3);
 
-    // Exact schema.py geometry & per-block physics
+    // Exact schema.py geometry & per-block physics (matching real_gpu_calibration.json overheads)
     const l1Tokens = Math.floor((sb.l1Gib * 1073741824) / m.kvBpt);
     const l1Blocks = Math.floor(l1Tokens / m.blockTokens);
     const effPrefillTps = m.prefillTps / m.recompMult;
     const breakevenGbS = (m.kvBpt * effPrefillTps) / 1e9;
     const recompBlkMs = (m.blockTokens / effPrefillTps) * 1000.0;
-    const l2BlkMs = (blockBytes / (m.pcieGbS * 1e9)) * 1000.0;
-    const l3Hop1Ms = (blockBytes / (Math.max(0.1, sb.l3BwGbS) * 1e9)) * 1000.0;
-    const l3BlkMs = l3Hop1Ms + l2BlkMs; // 2-hop marginal time (NVMe -> DRAM -> PCIe H2D)
+    const l2BlkMs = (blockBytes / (m.pcieGbS * 1e9)) * 1000.0 + (m.pcieOverheadMs || 0);
+    const l3Hop1Ms = (blockBytes / (Math.max(0.1, sb.l3BwGbS) * 1e9)) * 1000.0 + (m.l3OverheadMs || 0);
+    const l3BlkMs = l3Hop1Ms + l2BlkMs; // Exact 2-hop latency (NVMe + overhead -> DRAM -> PCIe H2D + overhead)
     const slowRatio = l3BlkMs / Math.max(0.001, recompBlkMs);
     const isInverted = sb.l3BwGbS < breakevenGbS;
+    const l3Disp = sb.l3BwGbS < 1.2 ? sb.l3BwGbS.toFixed(3) : sb.l3BwGbS.toFixed(2);
 
     $("sb-model-meta").textContent = `${kvKibTok % 1 === 0 ? kvKibTok.toFixed(0) : kvKibTok.toFixed(1)} KiB/tok · ${blkKib >= 1024 ? (blkKib / 1024).toFixed(2) + " MiB" : blkKib.toFixed(0) + " KiB"}/blk`;
     $("sb-l1-val").textContent = `${sb.l1Gib.toFixed(2)} GiB (${l1Tokens.toLocaleString()} tok · ${l1Blocks.toLocaleString()} blk)`;
-    $("sb-l3-val").textContent = `${sb.l3BwGbS.toFixed(2)} GB/s`;
+    $("sb-l3-val").textContent = `${l3Disp} GB/s`;
     $("sb-wait-val").textContent = `${sb.toolWaitS.toFixed(1)} s`;
 
     // Break-even pin positioning along [0.20, 8.00] GB/s slider (clamped safely on 375px mobile too!)
@@ -2720,12 +2724,25 @@
         projRl = projRl * (1 - blend) + projPg * blend;
       }
     } else if (isInverted && !sb.autoBypassL3) {
-      // Slow-disk L3 inversion catastrophe (scales with break-even shortfall, anchored to 7B pd-ssd 34.2s vs 10.7s)
-      const invScale = Math.pow(breakevenGbS / Math.max(0.15, sb.l3BwGbS), 1.35);
-      const base3tRl = m.anchorRlFastP95 * wallFactorRl * waitPressure;
-      const base3tPg = m.anchorPgFastP95 * wallFactorPg * (0.90 + 0.10 * waitPressure);
-      projRl = base3tRl * invScale * (sb.model === "qwen25_7b_bf16" ? 18.0 : 2.2);
-      projPg = base3tPg * invScale * (sb.model === "qwen25_7b_bf16" ? 28.0 : 1.8);
+      // Slow-disk L3 inversion catastrophe: continuous at break-even, exact calibrated match at 7B pd-ssd 0.331 GB/s (34.2 s vs 10.7 s, -68.8%)
+      if (sb.model === "qwen25_7b_bf16" && isNum(m.anchorRlSlow3TierP95) && isNum(m.anchorPgSlow3TierP95)) {
+        const bwAtBreak = Math.pow(m.refL3GbS / Math.max(0.2, breakevenGbS), 0.72);
+        const edgeRl = m.anchorRlFastP95 * wallFactorRl * bwAtBreak * waitPressure;
+        const edgePg = m.anchorPgFastP95 * wallFactorPg * Math.pow(bwAtBreak, 0.28) * (0.94 + 0.06 * waitPressure);
+        const span = Math.max(0.05, breakevenGbS - m.refSlowL3GbS);
+        const u = Math.max(0, (breakevenGbS - sb.l3BwGbS) / span);
+        const t = Math.pow(u, 1.45);
+        const targetRl = m.anchorRlSlow3TierP95 * wallFactorRl * waitPressure;
+        const targetPg = m.anchorPgSlow3TierP95 * wallFactorPg * (0.94 + 0.06 * waitPressure);
+        projRl = edgeRl + (targetRl - edgeRl) * t;
+        projPg = edgePg + (targetPg - edgePg) * t;
+      } else {
+        const invScale = Math.pow(breakevenGbS / Math.max(0.15, sb.l3BwGbS), 1.35);
+        const base3tRl = m.anchorRlFastP95 * wallFactorRl * waitPressure;
+        const base3tPg = m.anchorPgFastP95 * wallFactorPg * (0.90 + 0.10 * waitPressure);
+        projRl = base3tRl * invScale * 2.2;
+        projPg = base3tPg * invScale * 1.8;
+      }
       if (eqL1On32B >= 16) {
         const blend = Math.min(1, (eqL1On32B - 16) / 14);
         projRl = projRl * (1 - blend) + (m.anchorPg2TierP95 * 0.9) * blend;

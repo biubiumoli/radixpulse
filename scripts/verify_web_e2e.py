@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright E2E + Seat 1B Regression + 30s Desktop/Mobile RAF FPS verifier for RadixPulse v2.1 Web UI."""
+"""Playwright E2E + Seat 1B Regression + 30s Desktop/Mobile RAF FPS verifier for RadixPulse v4.0 Web UI."""
 
 from __future__ import annotations
 
