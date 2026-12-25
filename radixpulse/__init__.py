@@ -24,8 +24,11 @@ from .policies import (
 from .schema import (
     ALL_REGIMES,
     GIB,
+    MLA_LIGHT_KV_BYTES_PER_TOKEN,
+    MODEL_PROFILES,
     PATHOLOGICAL_REGIME,
     PRODUCTION_REGIMES,
+    QWEN25_7B_KV_BYTES_PER_TOKEN,
     VALID_EVENT_TYPES,
     VALID_PHASES,
     HardwareConfig,
@@ -33,6 +36,7 @@ from .schema import (
     TraceEvent,
     compute_prefix_keys,
     load_trace_jsonl,
+    make_model_hardware_config,
     save_trace_jsonl,
     validate_trace_events,
 )
@@ -47,7 +51,7 @@ from .simulator import (
 )
 from .traces import generate_all_traces, generate_regime_trace, write_all_traces
 
-__version__ = "2.1.0"
+__version__ = "3.0.0"
 
 __all__ = [
     "ALL_REGIMES",
@@ -60,10 +64,13 @@ __all__ = [
     "KVCacheSimulator",
     "LFUPolicy",
     "LRUPolicy",
+    "MLA_LIGHT_KV_BYTES_PER_TOKEN",
+    "MODEL_PROFILES",
     "PATHOLOGICAL_REGIME",
     "POLICY_NAMES",
     "PRODUCTION_REGIMES",
     "PhaseGuardKVPolicy",
+    "QWEN25_7B_KV_BYTES_PER_TOKEN",
     "RadixLRUPolicy",
     "S3FIFOPrefixPolicy",
     "SignalNoiseConfig",
@@ -86,6 +93,7 @@ __all__ = [
     "load_mooncake_jsonl",
     "load_mooncake_jsonl_with_metadata",
     "load_trace_jsonl",
+    "make_model_hardware_config",
     "run_benchmark_suite",
     "save_trace_jsonl",
     "simulate_trace",

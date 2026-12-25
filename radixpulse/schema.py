@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-# Reference architecture: Qwen2.5-32B-Instruct (BF16 KV cache)
+# Reference architectures (BF16 KV cache geometries)
 QWEN25_32B_NUM_LAYERS = 64
 QWEN25_32B_NUM_KV_HEADS = 8
 QWEN25_32B_HEAD_DIM = 128
@@ -17,6 +17,12 @@ QWEN25_32B_KV_DTYPE_BYTES = 2
 QWEN25_32B_KV_BYTES_PER_TOKEN = (
     2 * QWEN25_32B_NUM_LAYERS * QWEN25_32B_NUM_KV_HEADS * QWEN25_32B_HEAD_DIM * QWEN25_32B_KV_DTYPE_BYTES
 )  # 262_144 bytes/token (256 KiB/token)
+
+# Qwen2.5-7B-Instruct BF16: 28L x 4 GQA KV heads x 128d x 2B x 2 (K+V) = 57,344 bytes/token (56 KiB/token)
+QWEN25_7B_KV_BYTES_PER_TOKEN = 2 * 28 * 4 * 128 * 2
+
+# MLA-style light-KV / high-recompute geometry (e.g. DeepSeek-V2 latent 576d x 60L x 2B = 69,120 bytes/token)
+MLA_LIGHT_KV_BYTES_PER_TOKEN = 60 * 576 * 2
 
 GIB = 1024**3
 
@@ -135,6 +141,9 @@ class HardwareConfig:
     l3_access_overhead_ms: float = 1.80
     prefill_tokens_per_s: float = 12_000.0
     base_decode_step_ms: float = 12.0
+    prefill_recompute_multiplier: float = 1.0
+    chunked_prefill_overlap: bool = False
+    engine_overhead_ms: float = 0.0
 
     def __post_init__(self) -> None:
         bs = validate_int("block_size_tokens", self.block_size_tokens, min_value=1)
@@ -173,6 +182,24 @@ class HardwareConfig:
             "base_decode_step_ms",
             validate_float("base_decode_step_ms", self.base_decode_step_ms, min_value=0.0),
         )
+        object.__setattr__(
+            self,
+            "prefill_recompute_multiplier",
+            validate_float(
+                "prefill_recompute_multiplier",
+                self.prefill_recompute_multiplier,
+                strict_positive=True,
+            ),
+        )
+        if not isinstance(self.chunked_prefill_overlap, bool):
+            raise ValueError(
+                f"chunked_prefill_overlap must be a bool, got {type(self.chunked_prefill_overlap).__name__}"
+            )
+        object.__setattr__(
+            self,
+            "engine_overhead_ms",
+            validate_float("engine_overhead_ms", self.engine_overhead_ms, min_value=0.0),
+        )
 
     @property
     def kv_bytes_per_block(self) -> int:
@@ -189,6 +216,29 @@ class HardwareConfig:
     @property
     def l3_capacity_blocks(self) -> int:
         return self.l3_ssd_capacity_bytes // self.kv_bytes_per_block
+
+    def block_l2_fetch_ms(self, num_blocks: int = 1, *, include_overhead: bool = True) -> float:
+        xfer = ((num_blocks * self.kv_bytes_per_block) / self.l2_pcie_bw_bytes_per_s) * 1000.0
+        return (self.l2_access_overhead_ms if include_overhead and num_blocks > 0 else 0.0) + xfer
+
+    def block_l3_fetch_ms(self, num_blocks: int = 1, *, include_overhead: bool = True) -> float:
+        nvme = ((num_blocks * self.kv_bytes_per_block) / self.l3_nvme_bw_bytes_per_s) * 1000.0
+        ov = self.l3_access_overhead_ms if include_overhead and num_blocks > 0 else 0.0
+        return ov + nvme + self.block_l2_fetch_ms(num_blocks, include_overhead=include_overhead)
+
+    def block_recompute_ms(self, num_blocks: int = 1) -> float:
+        return ((num_blocks * self.block_size_tokens) / self.prefill_tokens_per_s) * 1000.0 * self.prefill_recompute_multiplier
+
+    def block_saved_ms(self, from_tier: str = "L3", *, include_overhead: bool = False) -> float:
+        """Analytical per-block marginal latency saved: min(fetch_cost, recompute_cost)."""
+        recomp = self.block_recompute_ms(1)
+        if from_tier == "L2":
+            fetch = self.block_l2_fetch_ms(1, include_overhead=include_overhead)
+        elif from_tier == "L3":
+            fetch = self.block_l3_fetch_ms(1, include_overhead=include_overhead)
+        else:
+            raise ValueError(f"Unknown tier for block_saved_ms: {from_tier!r}")
+        return min(fetch, recomp)
 
     def tier_capacity_bytes(self, tier: str) -> int:
         if tier == "L1":
@@ -222,6 +272,9 @@ class HardwareConfig:
             "l3_access_overhead_ms": self.l3_access_overhead_ms,
             "prefill_tokens_per_s": self.prefill_tokens_per_s,
             "base_decode_step_ms": self.base_decode_step_ms,
+            "prefill_recompute_multiplier": self.prefill_recompute_multiplier,
+            "chunked_prefill_overlap": self.chunked_prefill_overlap,
+            "engine_overhead_ms": self.engine_overhead_ms,
         }
 
     @classmethod
@@ -238,9 +291,71 @@ class HardwareConfig:
             "l3_access_overhead_ms",
             "prefill_tokens_per_s",
             "base_decode_step_ms",
+            "prefill_recompute_multiplier",
+            "chunked_prefill_overlap",
+            "engine_overhead_ms",
         }
         kwargs = {k: data[k] for k in allowed if k in data}
         return cls(**kwargs)
+
+
+MODEL_PROFILES: dict[str, dict[str, Any]] = {
+    "qwen25_32b_bf16": {
+        "display_name": "Qwen2.5-32B-Instruct BF16 (GQA 64L×8KV)",
+        "kv_bytes_per_token": QWEN25_32B_KV_BYTES_PER_TOKEN,
+        "prefill_tokens_per_s": 12_000.0,
+        "base_decode_step_ms": 12.0,
+        "prefill_recompute_multiplier": 1.0,
+    },
+    "qwen25_7b_bf16": {
+        "display_name": "Qwen2.5-7B-Instruct BF16 (GQA 28L×4KV)",
+        "kv_bytes_per_token": QWEN25_7B_KV_BYTES_PER_TOKEN,
+        "prefill_tokens_per_s": 26_000.0,
+        "base_decode_step_ms": 6.5,
+        "prefill_recompute_multiplier": 1.0,
+    },
+    "mla_light_kv_high_recompute": {
+        "display_name": "MLA Light-KV High-Recompute (60L×576 Latent)",
+        "kv_bytes_per_token": MLA_LIGHT_KV_BYTES_PER_TOKEN,
+        "prefill_tokens_per_s": 16_000.0,
+        "base_decode_step_ms": 10.0,
+        "prefill_recompute_multiplier": 1.65,
+    },
+}
+
+
+def make_model_hardware_config(
+    profile_name: str,
+    *,
+    l1_blocks: int = 2048,
+    l2_blocks: int = 4096,
+    l3_blocks: int = 65536,
+    l1_gib: float | None = None,
+    l2_gib: float | None = None,
+    l3_gib: float | None = None,
+    **overrides: Any,
+) -> HardwareConfig:
+    """Build a physically consistent HardwareConfig for any named model geometry (iso-token or fixed-GiB)."""
+    if profile_name not in MODEL_PROFILES:
+        raise ValueError(f"Unknown model profile {profile_name!r}; expected one of {sorted(MODEL_PROFILES)}")
+    spec = MODEL_PROFILES[profile_name]
+    bs = int(overrides.get("block_size_tokens", 16))
+    bpb = bs * int(spec["kv_bytes_per_token"])
+    l1_bytes = int(round(l1_gib * GIB)) if l1_gib is not None else l1_blocks * bpb
+    l2_bytes = int(round(l2_gib * GIB)) if l2_gib is not None else l2_blocks * bpb
+    l3_bytes = int(round(l3_gib * GIB)) if l3_gib is not None else l3_blocks * bpb
+    kwargs: dict[str, Any] = {
+        "block_size_tokens": bs,
+        "kv_bytes_per_token": spec["kv_bytes_per_token"],
+        "l1_hbm_capacity_bytes": max(bpb, l1_bytes),
+        "l2_dram_capacity_bytes": max(0, l2_bytes),
+        "l3_ssd_capacity_bytes": max(0, l3_bytes),
+        "prefill_tokens_per_s": spec["prefill_tokens_per_s"],
+        "base_decode_step_ms": spec["base_decode_step_ms"],
+        "prefill_recompute_multiplier": spec["prefill_recompute_multiplier"],
+    }
+    kwargs.update(overrides)
+    return HardwareConfig(**kwargs)
 
 
 @dataclass(frozen=True)

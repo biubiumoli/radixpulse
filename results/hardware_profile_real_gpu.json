@@ -1,0 +1,30 @@
+{
+  "profile_name": "a100_40gb_qwen25_7b_bf16_real_measured",
+  "gpu": "NVIDIA A100-SXM4-40GB, 40960 MiB, 580.178.04, 4, 16",
+  "model_id": "Qwen/Qwen2.5-7B-Instruct",
+  "vllm_version": "0.6.3.post1",
+  "hardware_config": {
+    "block_size_tokens": 16,
+    "kv_bytes_per_token": 57344,
+    "kv_bytes_per_block": 917504,
+    "l1_hbm_capacity_bytes": 2270822400,
+    "l2_dram_capacity_bytes": 17179869184,
+    "l3_ssd_capacity_bytes": 137438953472,
+    "l2_pcie_bw_bytes_per_s": 12338936432.4,
+    "l3_nvme_bw_bytes_per_s": 331329648.56,
+    "l2_access_overhead_ms": 0.01747,
+    "l3_access_overhead_ms": 0.3276,
+    "prefill_tokens_per_s": 19076.2,
+    "base_decode_step_ms": 25.564,
+    "prefill_recompute_multiplier": 1.0,
+    "chunked_prefill_overlap": false,
+    "engine_overhead_ms": 0.361
+  },
+  "measured_extras": {
+    "pcie_d2h_bw_gb_s": 13.176,
+    "pcie_d2h_overhead_ms": 0.011,
+    "ssd_rand_4mib_read_gb_s": 0.374,
+    "ssd_seq_write_gb_s": 0.29,
+    "dma_compute_interference_slowdown_pct": 3.19
+  }
+}

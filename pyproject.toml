@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "radixpulse"
-version = "2.1.0"
+version = "3.0.0"
 description = "Deterministic Agentic KV-Cache trace corpus, Mooncake/vLLM open-trace replayer, 3-tier memory hierarchy simulator, and 60fps live policy race console."
 readme = "README.md"
 license = {text = "Apache-2.0"}

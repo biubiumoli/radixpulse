@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate natural Mandarin Chinese engineering narration segments for RadixPulse v2.1.
+"""Generate natural Mandarin Chinese engineering narration segments for RadixPulse v3.0.
 
 Primary engine: Gemini 3.8 Flash Lite TTS (`gemini-api tts -m gemini-3.8-flash-lite-tts -v Charon`)
 with composed documentary broadcast pacing and zero mid-sentence silence stripping.
@@ -20,7 +20,7 @@ import wave
 import numpy as np
 
 WORK_DIR = pathlib.Path(__file__).resolve().parent.parent
-OUT_DIR = WORK_DIR.parent / "qc_evidence" / "narration_v21_final"
+OUT_DIR = WORK_DIR.parent / "qc_evidence" / "narration_v30_final"
 
 GEMINI_MODEL = "gemini-3.8-flash-lite-tts"
 GEMINI_VOICE = "Charon"
@@ -29,57 +29,56 @@ GEMINI_STYLE = "composed, clear broadcast documentary narrator, crisp steady pac
 FALLBACK_EDGE_VOICE = "zh-CN-YunxiNeural"
 FALLBACK_EDGE_RATE = "-6%"
 
-# Verbatim-verified Mandarin script aligned 1:1 with v2.1 results/benchmark_summary.json
-# (P0-1 resident_in_l3, P0-2 2-hop L3 + interval bus, P0-3 10-scenario imperfect signal ablation,
-# full 4/8/16/32 GiB capacity boundary, Leaf-Priority RadixLRU approx., 91 tests / 78 verified runs).
+# Verbatim-verified Mandarin script aligned 1:1 with v3.0 results/benchmark_summary.json
+# and results/real_gpu_calibration.json (real NVIDIA A100-40GB + vLLM 0.6.3.post1 calibration).
 SEGMENTS = [
     {
-        "id": "act1_hook",
-        "start_pad_s": 0.45,
-        "end_pad_s": 0.90,
+        "id": "act1_v3_race",
+        "start_pad_s": 0.25,
+        "end_pad_s": 0.50,
         "text": (
-            "魔搭 AI 公开赛 2027 推理经济性赛道，开源确定性三级 KV 缓存仿真器 RadixPulse。"
-            "左侧叶优先 RadixLRU 近似基线，右侧因果状态机 PhaseGuard，正在生产潮汐负载上实时竞速。"
+            "魔搭 AI 公开赛 2027 推理经济性赛道，开源确定性三级 KV 缓存仿真器 RadixPulse 三点零。"
+            "左侧叶优先 RadixLRU 近似对照，右侧解析自适应引擎 PhaseGuard 三代，正在生产潮汐负载上实时竞速。"
         ),
     },
     {
-        "id": "act2_multiturn_scope",
-        "start_pad_s": 0.45,
-        "end_pad_s": 0.95,
+        "id": "act2_analytical_v3",
+        "start_pad_s": 0.25,
+        "end_pad_s": 0.55,
         "text": (
-            "切到多轮工具循环。补齐不可变块零重写与二跳回读后，左侧 RadixLRU 回读 32.2 GB，P95 达 2362.7 毫秒；"
-            "右侧 PhaseGuard 借有界软锁与预取，将回读压到 0.19 GB，P95 降至 137.3 毫秒，降幅 94.2%。"
-            "下方多级内存示波器全程零抖动。"
+            "新版以解析价值密度、在线阴影价格与预取三道门，消除静态容量与时长魔法数，"
+            "策略代码瘦身百分之十五点四至一千零二行，单步提速百分之四十七。"
+            "多轮循环 P95 降至 137.3 毫秒；4 到 32G 全容量边界中，8G 降幅 93.2%，16 与 32G 收敛至 145 毫秒。"
         ),
     },
     {
-        "id": "act3_prune_curve",
-        "start_pad_s": 0.45,
-        "end_pad_s": 0.95,
+        "id": "act3_real_a100_gpu",
+        "start_pad_s": 0.25,
+        "end_pad_s": 0.55,
         "text": (
-            "投机剪枝场景中，PhaseGuard 原地回收 20.8 GB 死块，P95 降至 142.7 毫秒。"
-            "下方帕累托与 4 到 32 GB 全容量边界诚实展示区间："
-            "8 GB 生产潮汐 P95 从 2210.1 降至 150.0 毫秒，降幅 93.2%；16 与 32 GB 容量充裕后，各策略自然收敛至 145 毫秒。"
+            "我们在真实 A100 显卡上实测 PCIe 与本地盘带宽，并运行真实 vLLM 七 B 多轮轨迹校准仿真器。"
+            "开启前缀缓存后，真机恢复步提速百分之六十七点五五，仿真预测百分之六十七点五一，相对误差仅零点零四个百分点；"
+            "同时诚实披露并发排队误差，并实证云盘低于 1.094 GB 每秒触发 L3 倒挂，旁路慢盘后 P95 再降百分之二十九点一五。"
         ),
     },
     {
-        "id": "act4_3p_10n_mooncake",
-        "start_pad_s": 0.45,
-        "end_pad_s": 0.95,
+        "id": "act4_cross_model_cost_3p10n",
+        "start_pad_s": 0.25,
+        "end_pad_s": 0.55,
         "text": (
-            "第四区账本呈现三组去钩子对照与十组非理想信号消融。"
-            "去钩子后，PhaseGuard 与 S3 FIFO 前缀基线完全重合；"
-            "百分之二十组合降级下仍保住百分之九十九点八二收益，百分之五十与百分之七十丢包平滑退化。"
-            "支持 Mooncake 自回环，零共享反例严守零命中。"
+            "同一解析框架免调阈值，横跨三十二 B、七 B 与轻 KV 高重算三类模型共十组泛化场景，"
+            "八十一组静态帕累托网格差距在三点四毫秒内。"
+            "代价账本透明审计短请求命中与预取阻塞；十组非理想信号消融在百分之二十丢包下保住百分之九十九点九八收益，"
+            "零共享反例严守零偏差。"
         ),
     },
     {
-        "id": "act5_cli_close",
-        "start_pad_s": 0.45,
-        "end_pad_s": 1.35,
+        "id": "act5_cli_v3_close",
+        "start_pad_s": 0.25,
+        "end_pad_s": 0.85,
         "text": (
-            "内核采用纯 Python 标准库零依赖实现。91 项单测全通过，一条命令可复现 78 组每步守恒实验。"
-            "当前硬件常数为假设基线，真机校准规划在二期。欢迎体验在线控制台 RadixPulse。"
+            "内核纯 Python 标准库零依赖，一百零一项单测全通过，一条命令复现全部实验与真卡校准。"
+            "代码与报告已按 Apache 二点零开源，欢迎访问 RadixPulse 在线控制台。"
         ),
     },
 ]
@@ -190,7 +189,6 @@ async def synth_all() -> None:
         with wave.open(str(wav_path), "rb") as wf:
             raw_pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
 
-        # Normalize each segment cleanly so loudness is balanced across acts before final mastering
         seg_rms = float(np.sqrt(np.mean(raw_pcm**2))) if len(raw_pcm) else 1e-6
         target_rms = 0.14
         if seg_rms > 1e-5:
@@ -212,7 +210,7 @@ async def synth_all() -> None:
                 "act_end_s": round(cursor_s, 3),
             }
         )
-        print(f"  {seg['id']:22s}: speech={speech_dur:5.2f}s | act=[{act_start:5.2f}s -> {cursor_s:5.2f}s] ({act_dur:5.2f}s)")
+        print(f"  {seg['id']:28s}: speech={speech_dur:5.2f}s | act=[{act_start:5.2f}s -> {cursor_s:5.2f}s] ({act_dur:5.2f}s)")
 
     manifest["total_dur_s"] = round(cursor_s, 3)
     stitched = np.concatenate(full_chunks)

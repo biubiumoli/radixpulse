@@ -1,5 +1,5 @@
-/* RadixPulse v2.1 — 60fps Live Dual-Engine Radix-Tree & 3-Tier KV-Cache Telemetry Console
- * Driven 100% by real deterministic benchmark_summary.json & replay_snapshots.json artifacts.
+/* RadixPulse v3.0 — 60fps Live Dual-Engine Radix-Tree & 3-Tier KV-Cache Telemetry Console
+ * Driven 100% by real deterministic benchmark_summary.json, replay_snapshots.json & real_gpu_calibration.json.
  * Implements RSI-012 deep-cloned immutable snapshots, strict finite-number guards,
  * unclipped physical readouts vs visual gauge scales, and modal Escape/Tab/Space isolation.
  */
@@ -29,7 +29,7 @@
       band2_scope_title: "同步多级内存示波器与因果物理诊断",
       band2_scope_note: "点击示波曲线任意时刻可立即跳转上方 60fps 竞速舱 · 实线为挑战策略，虚线为对照基线",
       leg_l1: "L1 HBM 占用 (8G)",
-      leg_pin: "TOOL_WAIT 软锁 (≤4G)",
+      leg_pin: "TOOL_WAIT 动态软锁",
       leg_l2: "L2 DRAM (16G)",
       leg_l3: "L3 累计读出 (实线 vs 虚线基线)",
       leg_shed: "剪枝直收点",
@@ -50,7 +50,7 @@
       sweep_title: "L1 容量梯度扫描（mixed_production_diurnal）",
       sweep_sub: "固定 L2 = 16 GiB / L3 = 256 GiB，全容量边界 L1 ∈ {4, 8, 16, 32} GiB（16–32G 自然收敛）",
       lbl_l1_budget: "检视 L1 容量点",
-      band4_title: "开放 Trace 生态兼容（Mooncake / vLLM）、30 组消融账本与零共享反例",
+      band4_title: "开放 Trace 生态兼容（Mooncake / vLLM）、30 组消融、3P 去钩子 + 10N 噪声、真卡校准与代价权衡",
       lbl_filter: "筛选场景",
       opt_all_regimes: "全部 5 类生产负载 (30 组)",
       lbl_sort: "排序",
@@ -74,6 +74,29 @@
       paired_desc: "完全相同的 286 条请求流移除全部生命周期钩子后，PhaseGuard-KV 与 S3FIFO-Prefix 严格逐位重合，独立证实收益源自因果生命周期信号。",
       noise_title: "10N · 非理想生命周期信号鲁棒性消融（延迟 / 过期 / 20%–70% 丢包 · 10 组）",
       noise_desc: "模拟真实编排层到推理引擎的 RPC 延迟、过期丢弃与概率丢包，量化 PhaseGuard-KV 在非理想信号下的真实 P95 收益保持率与平滑退化曲线。",
+      gpu_cal_title: "真机 NVIDIA A100-40GB 硬件实测与 vLLM 误差校准闭环",
+      gpu_cal_desc: "在 Vertex AI Spot NVIDIA A100-SXM4-40GB（a2-highgpu-1g + 150 GB pd-ssd）实测 PCIe 锁页带宽、本地 SSD、DMA-Decode 干扰，并运行真实 vLLM（Qwen2.5-7B-Instruct BF16）多轮 Agent 轨迹直接校准仿真器误差带。",
+      th_gpu_run: "真机实验组",
+      th_kv_pool: "真实 GPU KV 池",
+      th_real_ttft: "真机 Mean / P95",
+      th_sim_ttft: "仿真 Mean / P95",
+      th_resume_ttft: "恢复步 Mean / P95",
+      th_hit_cmp: "真机 / 仿真命中率",
+      v3_cm_title: "跨模型与跨 Agent 等待分布泛化矩阵（10 组 · 消除静态容量/时长魔法数）",
+      v3_cm_desc: "同一套解析价值密度 + 在线阴影价格 λ_L1 + 残差分位数 Q_ρ + 预取三道门框架（仅保留常规在线控制超参），不改任何阈值直接横跨 Qwen2.5-32B、Qwen2.5-7B 与 MLA 轻 KV 高重算模型及快/中/慢三档 Agent 等待分布。",
+      th_model: "模型几何",
+      th_agent_env: "Agent / 存储环境",
+      th_l3_delta: "L3 读出 Δ",
+      th_npl1: "无锁短请求 L1 (RL→PG)",
+      v3_cost_title: "诚实代价权衡账本（Solved X → Caused Y）· 81 组离线帕累托网格差距与 Chunked Overlap",
+      v3_cost_desc: "量化软锁是否挤压同机无工具短请求（Non-Pinned L1 Hit）、预取引起的真实 PCIe 阻塞（Demand Stall）、未消费预取浪费、剪枝误杀重算（0.000 GiB）、以及零调参自适应策略相对 27 点静态帕累托网格最优解的毫秒差距。",
+      th_npl1_delta: "无锁 L1 变化",
+      th_live_evict: "活跃逐出 (RL→PG)",
+      th_pf_stall: "预取引致阻塞",
+      th_pf_waste_col: "预取浪费 (GiB / %)",
+      th_shed_recomp: "剪枝误杀重算",
+      th_pareto_gap: "距静态帕累托最优",
+      th_overlap: "Chunked Overlap Δ",
       sanity_title: "病态零共享反例校验（zero_sharing_random · RSI-010 防虚假加速门禁）",
       footer_repro: "纯 Python 3 标准库内核 · 一键复现：<code>python3 -m radixpulse.cli benchmark --seed 2027 --verify-invariants</code>",
       modal_title: "物理参数、时延方程与四项刚性守恒律",
@@ -81,11 +104,11 @@
       mod_p1: "校准基线假设参数（非真机实测）：L1 GPU HBM 扫描 4 / 8 / 16 / 32 GiB（默认容量墙观测点 8 GiB = 2,048 块），L2 锁页 Host DRAM = 16 GiB（全双工 PCIe Gen5 H2D/D2H 各 32 GB/s，固定开销 0.35 ms），L3 NVMe SSD = 256 GiB（共享读写总线 6 GB/s，固定开销 1.80 ms），Prefill = 12,000 tok/s，基础解码步 = 12.0 ms。基线 <code>RadixLRU</code> 为叶优先 Radix Attention 近似模型（Leaf-Priority Radix Attention approx.）。",
       mod_h2: "2. 不可变 L3 零重写、2-Hop L3 回读与串行总线 TTFT 方程",
       mod_p2: "严格遵循 Transformer 因果注意力：沿 L1 ∪ L2 ∪ L3 匹配最长连续前缀，首个全层缺失块即终止匹配并重算。不可变 KV 块通过 <code>resident_in_l3</code> 标记避免从 L2 淘汰至 L3 时重复写回 NVMe（零写放大、零总线排队）；L3 命中走真实 2-hop 路径（NVMe 6 GB/s → Host DRAM → PCIe H2D 32 GB/s → HBM）；三条物理总线采用严格非重叠区间调度，每个 KV 块携带统一就绪屏障 <code>ready_ms</code>（含逐块 12 ms/tok 解码就绪）。",
-      mod_h3: "3. 四项刚性不变量与非理想信号鲁棒性（全 78 组每步验证）",
-      inv_1: "<strong>字节守恒</strong>：任意事件步 t，三级均严格满足 <code>0 ≤ used_bytes == len(blocks) × 4 MiB ≤ capacity_bytes</code>。",
+      mod_h3: "3. 解析型自适应框架（PhaseGuard-KV v3）与四项刚性不变量",
+      inv_1: "<strong>字节守恒</strong>：任意事件步 t，三级均严格满足 <code>0 ≤ used_bytes == len(blocks) × block_bytes ≤ capacity_bytes</code>。",
       inv_2: "<strong>层级互斥</strong>：任意 <code>prefix_key</code> 同一时刻至多驻留于 L1 / L2 / L3 之一，零重复占位。",
       inv_3: "<strong>引用计数零泄漏</strong>：活跃请求执行期间对完整前缀加锁，步末归零；Radix 策略每步验证父节点层级不低于子节点。",
-      inv_4: "<strong>零未来偷看</strong>：修改任意 <code>t &gt; t_cut</code> 未来事件后，<code>t ≤ t_cut</code> 全部状态与延迟比特级一致；<code>TOOL_WAIT</code> 软锁硬顶 ≤ 50% L1。",
+      inv_4: "<strong>零未来偷看与动态软锁预算</strong>：修改任意 <code>t &gt; t_cut</code> 未来事件后，<code>t ≤ t_cut</code> 全部状态比特级一致；以在线阴影价格 <code>λ_L1</code>、动态预算（<code>L1 − decode − prefetch</code>）、工具残差分位数 <code>Q_ρ</code> 与预取三道门全面替代静态魔法常数。",
     },
     en: {
       kicker: "MODELSCOPE AI OPEN 2027 · T3.2 INFERENCE ECONOMICS",
@@ -108,7 +131,7 @@
       band2_scope_title: "Synchronized Multi-Tier Oscilloscope & Causal Physics Diagnosis",
       band2_scope_note: "Click anywhere on the waveform to scrub the 60fps race chamber · Solid = Challenger, Dashed = Baseline",
       leg_l1: "L1 HBM Used (8G)",
-      leg_pin: "TOOL_WAIT Pin (<=4G)",
+      leg_pin: "TOOL_WAIT Dynamic Pin",
       leg_l2: "L2 DRAM (16G)",
       leg_l3: "Cumulative L3 Read (Solid vs Baseline Dashed)",
       leg_shed: "Pruned Shed",
@@ -129,7 +152,7 @@
       sweep_title: "L1 Capacity Scaling (mixed_production_diurnal)",
       sweep_sub: "Fixed L2 = 16 GiB / L3 = 256 GiB across full boundary L1 ∈ {4, 8, 16, 32} GiB (converges at 16–32 GiB)",
       lbl_l1_budget: "Inspect L1 Budget",
-      band4_title: "Open-Trace Interop (Mooncake / vLLM), 30-Run Ablation Ledger & Zero-Sharing Sanity",
+      band4_title: "Open-Trace Interop (Mooncake / vLLM), 30-Run Ablation, 3P + 10N, Real-GPU Calibration & Cost Ledger",
       lbl_filter: "Regime Filter",
       opt_all_regimes: "All 5 Production Regimes (30 Runs)",
       lbl_sort: "Sort By",
@@ -153,6 +176,29 @@
       paired_desc: "Stripping all lifecycle hooks on the exact same 286 requests makes PhaseGuard-KV match S3FIFO-Prefix bit-for-bit, isolating the marginal value of causal signals.",
       noise_title: "10N · Imperfect Lifecycle-Signal Robustness Ablation (Delay / Stale / 20%–70% Drop · 10 Runs)",
       noise_desc: "Models orchestrator-to-engine RPC delay, stale arrival filtering, and packet loss to quantify PhaseGuard-KV P95 gain retention and graceful degradation.",
+      gpu_cal_title: "Real NVIDIA A100-40GB Hardware Benchmarks & Live vLLM Error Calibration",
+      gpu_cal_desc: "Measured pinned PCIe H2D/D2H, local pd-ssd I/O, and DMA-vs-decode interference on Vertex AI Spot NVIDIA A100-SXM4-40GB, plus live vLLM (Qwen2.5-7B-Instruct BF16) multi-turn Agent replay calibrating RadixPulse predictions.",
+      th_gpu_run: "Live GPU Run",
+      th_kv_pool: "Real GPU KV Pool",
+      th_real_ttft: "Real Mean / P95",
+      th_sim_ttft: "Sim Mean / P95",
+      th_resume_ttft: "Resume Mean / P95",
+      th_hit_cmp: "Real / Sim Hit Rate",
+      v3_cm_title: "Cross-Model & Cross-Agent Generalization Matrix (10 Cells · No Static Capacity/Duration Magic Constants)",
+      v3_cm_desc: "One analytical framework (marginal value density + online shadow price λ_L1 + per-tool residual quantile Q_ρ + 3-gate prefetch, retaining only standard online control hyperparameters) evaluated unchanged across Qwen2.5-32B, Qwen2.5-7B, MLA light-KV models, and fast/medium/slow Agent waits.",
+      th_model: "Model Geometry",
+      th_agent_env: "Agent / Storage",
+      th_l3_delta: "L3 Read Δ",
+      th_npl1: "Non-Pinned L1 (RL→PG)",
+      v3_cost_title: "Honest Cost Trade-Off Ledger (Solved X → Caused Y) · 81-Run Pareto Grid Gap & Chunked Overlap",
+      v3_cost_desc: "Tracks whether pinning hurts co-located non-tool requests (Non-Pinned L1 Hit), PCIe demand stalls caused by prefetch, wasted prefetch DMA, shed-reuse recompute (0.000 GiB), and adaptive gap to the best of 27 static grid configs.",
+      th_npl1_delta: "Non-Pinned L1 Δ",
+      th_live_evict: "Live Evicts (RL→PG)",
+      th_pf_stall: "Demand Stall (PF)",
+      th_pf_waste_col: "PF Waste (GiB / %)",
+      th_shed_recomp: "Shed Recompute",
+      th_pareto_gap: "Gap to Best Grid",
+      th_overlap: "Chunked Overlap Δ",
       sanity_title: "Pathological Zero-Sharing Counterexample (zero_sharing_random · RSI-010)",
       footer_repro: "Pure Python 3 stdlib runtime · Reproduce: <code>python3 -m radixpulse.cli benchmark --seed 2027 --verify-invariants</code>",
       modal_title: "Physical Constants, Latency Equations & Four Hard Invariants",
@@ -160,11 +206,11 @@
       mod_p1: "Assumed baseline calibration parameters (uncalibrated to physical GPU hardware): L1 GPU HBM sweep 4 / 8 / 16 / 32 GiB (default capacity-wall slice 8 GiB = 2,048 blocks), L2 pinned Host DRAM = 16 GiB (full-duplex PCIe Gen5 H2D/D2H at 32 GB/s each, 0.35 ms overhead), L3 NVMe SSD = 256 GiB (shared R/W bus at 6 GB/s, 1.80 ms overhead), Prefill = 12,000 tok/s, base decode step = 12.0 ms. Baseline <code>RadixLRU</code> models Leaf-Priority Radix Attention approx.",
       mod_h2: "2. Immutable L3 Zero-Rewrite, 2-Hop L3 Reload & Serialized Bus TTFT",
       mod_p2: "Enforces Transformer causal attention: longest contiguous match across L1 ∪ L2 ∪ L3 stops at the first total miss and recomputes the suffix. Immutable KV blocks tracked via <code>resident_in_l3</code> skip redundant NVMe writebacks on L2->L3 re-eviction; L3 hits traverse a realistic 2-hop path (NVMe 6 GB/s -> Host DRAM -> PCIe H2D 32 GB/s -> HBM); all 3 buses use strict non-overlapping interval scheduling with unified per-block <code>ready_ms</code> barriers (incl. incremental 12 ms/tok decode).",
-      mod_h3: "3. Four Hard Invariants & Imperfect-Signal Matrix (Verified Every Step Across All 78 Runs)",
-      inv_1: "<strong>Byte Conservation</strong>: At every event t, all 3 tiers satisfy <code>0 ≤ used_bytes == len(blocks) × 4 MiB ≤ capacity_bytes</code>.",
+      mod_h3: "3. Analytical Adaptive Framework (PhaseGuard-KV v3) & Four Hard Invariants",
+      inv_1: "<strong>Byte Conservation</strong>: At every event t, all 3 tiers satisfy <code>0 ≤ used_bytes == len(blocks) × block_bytes ≤ capacity_bytes</code>.",
       inv_2: "<strong>Tier Exclusivity</strong>: Every <code>prefix_key</code> resides in at most one of L1, L2, or L3.",
       inv_3: "<strong>Zero Refcount Leak</strong>: Active requests hold prefix-closed refcounts during execution and release to 0 on exit; Radix policies verify parent tier >= child tier.",
-      inv_4: "<strong>Zero Future Peeking</strong>: Mutating events at <code>t &gt; t_cut</code> leaves all states at <code>t ≤ t_cut</code> bit-identical; <code>TOOL_WAIT</code> pins cap at <= 50% L1.",
+      inv_4: "<strong>Zero Future Peeking & Dynamic Pin Budget</strong>: Mutating events at <code>t &gt; t_cut</code> leaves all states at <code>t ≤ t_cut</code> bit-identical; online shadow price <code>λ_L1</code>, dynamic budget (<code>L1 - decode - prefetch</code>), per-tool residual quantile <code>Q_ρ</code>, and 3-gate prefetch replace all static magic constants.",
     },
   };
 
@@ -206,6 +252,7 @@
 
   let benchmarkData = null;
   let replayData = null;
+  let realGpuCalData = null;
   let lastFocusedTrigger = null;
   let rafId = null;
   let lastRafTs = 0;
@@ -457,7 +504,7 @@
     if (state.lang === "zh") {
       switch (regime) {
         case "multi_turn_tool_loop":
-          return `24 路并发 SWE-Agent 在 0.7–4.2s 工具等待期易被单轮扫描冲入 L3（RadixLRU 读出 ${fmtNum(radix.l3_read_gib, 2)} GiB、写回叠加读放大触发 NVMe 队列积压）。PhaseGuard-KV 凭 ≤50% 有界软锁与因果异步预取（${fmtNum(pg.prefetch_gib, 2)} GiB DMA，浪费 ${pfWaste}%）将 L3 读出压低 ${l3Drop}%（至 ${fmtNum(pg.l3_read_gib, 2)} GiB），TTFT P95 降低 ${fmtNum(p95Drop, 1)}%。`;
+          return `24 路并发 SWE-Agent 在 0.7–4.2s 工具等待期易被单轮扫描冲入 L3（RadixLRU 读出 ${fmtNum(radix.l3_read_gib, 2)} GiB、写回叠加读放大触发 NVMe 队列积压）。PhaseGuard-KV v3 凭在线阴影价格 λ_L1、动态软锁预算与三道门因果预取（${fmtNum(pg.prefetch_gib, 2)} GiB DMA，浪费 ${pfWaste}%）将 L3 读出压低 ${l3Drop}%（至 ${fmtNum(pg.l3_read_gib, 2)} GiB），TTFT P95 降低 ${fmtNum(p95Drop, 1)}%。`;
         case "fanout_subagent_tree":
           return `S3FIFO-Prefix 因 10% 试用队列在子 Agent 到达前过早驱逐父主干，导致 L3 读出升至 ${fmtNum(s3.l3_read_gib, 2)} GiB；RadixLRU 同样因 L3 读写竞争产生尾部拥塞。PhaseGuard-KV 凭 SUBAGENT_FANOUT 主干热度将 L1 命中推高 +${fmtNum(l1Gain, 1)}pp 并清零 L3 读取（预取浪费 ${pfWaste}%，P95 降低 ${fmtNum(p95Drop, 1)}%）。`;
         case "rag_shared_corpus":
@@ -471,7 +518,7 @@
 
     switch (regime) {
       case "multi_turn_tool_loop":
-        return `24 concurrent SWE agents waiting 0.7–4.2s get washed into L3 by scans under RadixLRU (${fmtNum(radix.l3_read_gib, 2)} GiB L3 read plus writeback queueing). PhaseGuard-KV pairs <=50% bounded pinning with causal async DMA (${fmtNum(pg.prefetch_gib, 2)} GiB prefetch, ${pfWaste}% wasted) to cut L3 reads by ${l3Drop}% (to ${fmtNum(pg.l3_read_gib, 2)} GiB) and TTFT P95 by ${fmtNum(p95Drop, 1)}%.`;
+        return `24 concurrent SWE agents waiting 0.7–4.2s get washed into L3 by scans under RadixLRU (${fmtNum(radix.l3_read_gib, 2)} GiB L3 read plus writeback queueing). PhaseGuard-KV v3 pairs online shadow-price λ_L1 dynamic pinning with 3-gate causal async DMA (${fmtNum(pg.prefetch_gib, 2)} GiB prefetch, ${pfWaste}% wasted) to cut L3 reads by ${l3Drop}% (to ${fmtNum(pg.l3_read_gib, 2)} GiB) and TTFT P95 by ${fmtNum(p95Drop, 1)}%.`;
       case "fanout_subagent_tree":
         return `S3FIFO-Prefix ejects parent trunks from its 10% probationary queue before children arrive (${fmtNum(s3.l3_read_gib, 2)} GiB L3 read), while RadixLRU stalls on shared NVMe read/write queuing. PhaseGuard-KV protects trunks via SUBAGENT_FANOUT heat (+${fmtNum(l1Gain, 1)}pp L1 hit, ${fmtNum(pg.l3_read_gib, 2)} GiB L3 read; ${pfWaste}% prefetch waste, P95 -${fmtNum(p95Drop, 1)}%).`;
       case "rag_shared_corpus":
@@ -542,7 +589,7 @@
       addPacket("shed", Math.min(28, Math.max(10, Math.ceil(frame.shed_blocks / 8))), "#10B981", 1.1);
       pushCallout("shed", `✂ SHED ${(frame.shed_blocks * 4 / 1024).toFixed(2)} GiB`, "#34D399", 1.9, "right");
     } else if (frame.event_type === "TOOL_CALL_EMIT" && isRightChamber && frame.l1_pinned_gib > 0.01) {
-      pushCallout("pin", `⛨ PIN ${frame.l1_pinned_gib.toFixed(2)}G / 4.0G`, "#34D399", 1.45, "right");
+      pushCallout("pin", `⛨ DYN PIN ${frame.l1_pinned_gib.toFixed(2)}G`, "#34D399", 1.45, "right");
     }
 
     // Keep particle & callout queues bounded
@@ -943,9 +990,9 @@
         }
         ctx.stroke();
 
-        // Pinned emerald sub-zone inside L1 HBM
+        // Pinned emerald sub-zone inside L1 HBM (unclamped to actual dynamic budget)
         if (pinGib > 0.01) {
-          const pinH = tankH * Math.min(0.5, pinGib / capGib);
+          const pinH = tankH * Math.min(1.0, pinGib / capGib);
           ctx.fillStyle = "rgba(16, 185, 129, 0.38)";
           ctx.fillRect(tx + 1, tankY + tankH - pinH, tankW - 2, pinH);
           ctx.strokeStyle = "#34D399";
@@ -958,9 +1005,15 @@
         ctx.restore();
       }
 
-      // 50% Pin Cap laser guide line on L1 HBM
-      if (title.startsWith("L1")) {
-        const capY = tankY + tankH * 0.5;
+      // Dynamic Pin Budget guide line on L1 HBM (PhaseGuard-KV v3 analytical L1_cap - decode - prefetch reserve)
+      if (title.startsWith("L1") && policyName === "PhaseGuard-KV") {
+        const costRow = Array.isArray(benchmarkData?.cost_side_effects_summary)
+          ? benchmarkData.cost_side_effects_summary.find((r) => r.regime === state.regime)
+          : null;
+        const dynRatio = isNum(costRow?.policy_diagnostics?.dynamic_pin_budget_ratio)
+          ? Math.max(0.25, Math.min(0.92, costRow.policy_diagnostics.dynamic_pin_budget_ratio))
+          : 0.84;
+        const capY = tankY + tankH * (1 - dynRatio);
         ctx.save();
         ctx.setLineDash([3, 3]);
         ctx.strokeStyle = "rgba(52, 211, 153, 0.72)";
@@ -974,7 +1027,7 @@
           ctx.font = "600 8.5px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
           ctx.fillStyle = "#34D399";
           ctx.textAlign = "right";
-          ctx.fillText("50% PIN CAP", tx + tankW - 5, capY - 3);
+          ctx.fillText(`DYN CAP ${Math.round(dynRatio * 100)}%`, tx + tankW - 5, capY - 3);
         }
       }
 
@@ -1902,7 +1955,7 @@
       svg.innerHTML = "";
       return;
     }
-    const yScale = computeNiceTicks(0, Math.max(...allVals) * 1.06, 4, true);
+    const yScale = computeNiceTicks(0, Math.max(...allVals) * 1.06, 5, true);
     const minV = yScale.min;
     const maxV = yScale.max;
     const span = Math.max(1, maxV - minV);
@@ -2169,7 +2222,218 @@
         .join("");
     }
 
+    renderRealGpuCalibration();
+    renderV3AnalyticalBlocks();
     renderHeaderVerificationPills();
+  }
+
+  function renderRealGpuCalibration() {
+    const kpiWrap = $("gpu-cal-kpis");
+    const tbody = $("gpu-cal-tbody");
+    const scopeEl = $("gpu-cal-scope");
+    if (!kpiWrap || !tbody || !scopeEl) return;
+
+    if (!realGpuCalData || !realGpuCalData.phase1_microbenchmarks) {
+      kpiWrap.innerHTML = `<div class="cal-kpi-cell"><span class="cal-kpi-label">STATUS</span><span class="cal-kpi-val na-val">N/A</span><span class="cal-kpi-sub">real_gpu_calibration.json not loaded</span></div>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="num verdict-na">N/A</td></tr>`;
+      scopeEl.textContent = state.lang === "zh" ? "未加载真机 GPU 校准数据。" : "Real GPU calibration data unavailable.";
+      return;
+    }
+
+    const p1 = realGpuCalData.phase1_microbenchmarks;
+    const cmp = realGpuCalData.live_vllm_vs_simulator_calibration || {};
+    const proj = realGpuCalData.calibrated_3tier_7b_simulation_projection || {};
+    const cross = realGpuCalData.compute_vs_fetch_crossover_and_l3_bypass || {};
+    const rel = realGpuCalData.relative_delta_track || {};
+    const h2dBw = p1?.pcie_pinned?.h2d?.bw_gb_s_median;
+    const d2hBw = p1?.pcie_pinned?.d2h?.bw_gb_s_median;
+    const ssdRd = p1?.local_ssd?.seq_read_gb_s_median;
+    const ssd4k = p1?.local_ssd?.rand_4k_overhead_p50_ms;
+    const dmaPct = p1?.dma_compute_interference?.dma_interference_slowdown_pct;
+    const twoTierDrop = cross?.two_tier_p95_reduction_vs_radix_pct;
+    const l3SlowX = cross?.l3_slowdown_vs_recompute_x;
+    const twoTierRl = cross?.two_tier_l3_bypass_radix_lru?.ttft_p95_ms;
+    const twoTierPg = cross?.two_tier_l3_bypass_phaseguard?.ttft_p95_ms;
+
+    const kpis = state.lang === "zh"
+      ? [
+          {
+            label: "PCIe 锁页实测带宽 (H2D / D2H)",
+            val: `${fmtNum(h2dBw, 2)} / ${fmtNum(d2hBw, 2)} GB/s`,
+            sub: "A100-40GB 虚拟化 Gen4（较 Gen5 32 GB/s 假设慢约 2.5×）",
+          },
+          {
+            label: "本地 pd-ssd 读带宽 / 4K 延迟",
+            val: `${fmtNum(ssdRd, 3)} GB/s · ${fmtNum(ssd4k, 3)} ms`,
+            sub: `GCP 150 GB pd-ssd（7B 块回读比重算慢 ${fmtNum(l3SlowX, 1)}×，触发 L3 旁路）`,
+          },
+          {
+            label: "后台 H2D DMA → 解码实测干扰",
+            val: `${isNum(dmaPct) ? (dmaPct >= 0 ? "+" : "") + dmaPct.toFixed(2) + "%" : "--"}`,
+            sub: "饱和 H2D 拷贝与 7B BF16 Decode 并发竞争的真机实测系数",
+          },
+          {
+            label: "第一性原理门控 2-Tier 推演 (7B)",
+            val: isNum(twoTierDrop) ? `-${twoTierDrop.toFixed(2)}% P95` : "--",
+            sub: `旁路慢盘后 RL ${fmtMs(twoTierRl, 1)} → PG ${fmtMs(twoTierPg, 1)}（强启 3-Tier 慢盘会倒挂至 34.2s→10.7s）`,
+            accent: true,
+          },
+        ]
+      : [
+          {
+            label: "Measured Pinned PCIe (H2D / D2H)",
+            val: `${fmtNum(h2dBw, 2)} / ${fmtNum(d2hBw, 2)} GB/s`,
+            sub: "A100-40GB virtualized Gen4 (~2.5x slower than 32 GB/s Gen5 assumption)",
+          },
+          {
+            label: "Measured Local pd-ssd Read / 4K",
+            val: `${fmtNum(ssdRd, 3)} GB/s · ${fmtNum(ssd4k, 3)} ms`,
+            sub: `GCP 150 GB pd-ssd (${fmtNum(l3SlowX, 1)}x slower than 7B recompute -> L3 bypass)`,
+          },
+          {
+            label: "Measured H2D DMA -> Decode Interference",
+            val: `${isNum(dmaPct) ? (dmaPct >= 0 ? "+" : "") + dmaPct.toFixed(2) + "%" : "--"}`,
+            sub: "Concurrent pinned H2D flood slowdown on 7B BF16 decode proxy",
+          },
+          {
+            label: "Fetch-vs-Recompute Gated 2-Tier (7B)",
+            val: isNum(twoTierDrop) ? `-${twoTierDrop.toFixed(2)}% P95` : "--",
+            sub: `L3 bypassed: RL ${fmtMs(twoTierRl, 1)} -> PG ${fmtMs(twoTierPg, 1)} (naive pd-ssd L3 inverts to 34.2s->10.7s)`,
+            accent: true,
+          },
+        ];
+
+    kpiWrap.innerHTML = kpis
+      .map(
+        (k) => `
+      <div class="cal-kpi-cell ${k.accent ? "cal-kpi-accent" : ""}">
+        <span class="cal-kpi-label">${k.label}</span>
+        <span class="cal-kpi-val">${k.val}</span>
+        <span class="cal-kpi-sub">${k.sub}</span>
+      </div>`
+      )
+      .join("");
+
+    const runSpecs = [
+      {
+        key: "run_a_wall_prefix_on",
+        label: state.lang === "zh" ? "Run A · KV 容量墙 (util=0.44, Prefix ON)" : "Run A · KV Capacity Wall (util=0.44, Prefix ON)",
+        highlight: true,
+      },
+      {
+        key: "run_b_abundant_prefix_on",
+        label: state.lang === "zh" ? "Run B · KV 充裕对照 (util=0.85, Prefix ON)" : "Run B · Abundant KV (util=0.85, Prefix ON)",
+        highlight: false,
+      },
+      {
+        key: "run_c_wall_prefix_off",
+        label: state.lang === "zh" ? "Run C · 关闭前缀缓存 (util=0.44, Prefix OFF)" : "Run C · Prefix Cache OFF (util=0.44)",
+        highlight: false,
+      },
+    ];
+
+    tbody.innerHTML = runSpecs
+      .map((sp) => {
+        const c = cmp[sp.key];
+        if (!c) return "";
+        const realHit = isNum(c.real_vllm_prefix_hit_rate) ? fmtPct(c.real_vllm_prefix_hit_rate, 1) : "N/A";
+        const simHit = fmtPct(c.sim_l1_hit_rate, 1);
+        return `
+      <tr class="${sp.highlight ? "row-pg" : ""}">
+        <td class="col-policy">${sp.label}</td>
+        <td>${c.allocated_gpu_blocks ?? "--"} blks (${fmtGib(c.allocated_kv_gib, 2)})</td>
+        <td class="num">${fmtNum(c.real_all_mean_ms, 1)} / ${fmtNum(c.real_all_p95_ms, 1)} ms</td>
+        <td class="num">${fmtNum(c.sim_all_mean_ms, 1)} / ${fmtNum(c.sim_all_p95_ms, 1)} ms</td>
+        <td class="num">${fmtNum(c.all_mean_mape_pct, 1)}% / ${fmtNum(c.all_p95_mape_pct, 1)}%</td>
+        <td class="num">${fmtNum(c.real_resume_mean_ms, 1)} / ${fmtNum(c.real_resume_p95_ms, 1)} ms</td>
+        <td class="num">${realHit} / ${simHit}</td>
+      </tr>`;
+      })
+      .join("");
+
+    const wallReal = rel?.real_wall_vs_nocache_resume_speedup_pct;
+    const wallSim = rel?.sim_wall_vs_nocache_resume_speedup_pct;
+    const abReal = rel?.real_abundant_vs_nocache_resume_speedup_pct;
+    const abSim = rel?.sim_abundant_vs_nocache_resume_speedup_pct;
+    scopeEl.textContent = state.lang === "zh"
+      ? `相对加速双轨对照（Run C 冷重算 → Run A 容量墙 / Run B 充裕区）：真机 vLLM 恢复步提速 ${fmtNum(wallReal, 1)}% / ${fmtNum(abReal, 1)}%，仿真器预测 ${fmtNum(wallSim, 1)}% / ${fmtNum(abSim, 1)}%。注：35.33%（Run A）/ 30.71%（Run B）来自 vLLM 周期日志，逐请求 JSON 不返回单次命中率故表列标 N/A。诚实边界：单卡 A100-40GB 运行 Qwen2.5-7B-Instruct BF16（32B BF16 需 65.5 GB）；单机无法测跨节点 RDMA L2；原版 vLLM 仅含 HBM 前缀缓存，三级 PhaseGuard-KV 系基于 100% 真卡实测硬件常数的离线推演。`
+      : `Relative Delta Track (Run C Cold -> Run A Wall / Run B Abundant): Live vLLM resume speedup ${fmtNum(wallReal, 1)}% / ${fmtNum(abReal, 1)}% vs Simulator ${fmtNum(wallSim, 1)}% / ${fmtNum(abSim, 1)}%. Note: 35.33% (Run A) / 30.71% (Run B) come from vLLM's periodic logger; per-request JSON omits hit rate so the table column reports N/A. Scope: Single A100-40GB runs Qwen2.5-7B-Instruct BF16 (32B needs 65.5 GB); single VM cannot measure cross-node RDMA L2; stock vLLM is HBM-only, so 3-tier PhaseGuard-KV is simulation-projected on real A100 constants.`;
+  }
+
+  function renderV3AnalyticalBlocks() {
+    const cmTbody = $("cross-model-tbody");
+    const costTbody = $("cost-tradeoff-tbody");
+    if (cmTbody) {
+      const rows = Array.isArray(benchmarkData?.cross_model_generalization)
+        ? benchmarkData.cross_model_generalization
+        : [];
+      cmTbody.innerHTML = rows.length
+        ? rows
+            .map((r) => {
+              const p95Red = isNum(r.p95_reduction_vs_radix_pct) ? r.p95_reduction_vs_radix_pct : null;
+              const l3Red = isNum(r.l3_read_reduction_pct) ? r.l3_read_reduction_pct : null;
+              const isBig = p95Red !== null && p95Red >= 75;
+              const p95Str = p95Red === null ? "--" : (Math.abs(p95Red) < 0.01 ? "0.00%" : (p95Red > 0 ? `-${p95Red.toFixed(2)}%` : `+${Math.abs(p95Red).toFixed(2)}%`));
+              const l3Str = l3Red === null ? "--" : (Math.abs(l3Red) < 0.01 ? "0.00%" : `-${l3Red.toFixed(1)}%`);
+              const shortModel = r.model_profile === "qwen25_32b_bf16"
+                ? "Qwen2.5-32B BF16 (256 KiB/tok)"
+                : r.model_profile === "qwen25_7b_bf16"
+                  ? "Qwen2.5-7B BF16 (56 KiB/tok)"
+                  : "MLA Light-KV (16 KiB/tok)";
+              return `
+        <tr class="${isBig ? "row-pg" : ""}">
+          <td class="col-policy">${shortModel}</td>
+          <td>${r.agent_wait_profile} (${r.l3_nvme_gb_s} GB/s)</td>
+          <td class="num">${fmtGib(r.l1_gib, 2, true)}</td>
+          <td class="num">${fmtMs(r.radix_lru_p95_ms, 2, true)}</td>
+          <td class="num">${fmtMs(r.phaseguard_p95_ms, 2, true)}</td>
+          <td class="num ${isBig ? "verdict-pass" : ""}">${p95Str}</td>
+          <td class="num">${l3Str}</td>
+          <td class="num">${fmtPct(r.radix_lru_non_pinned_l1_hit_rate, 1)} → ${fmtPct(r.phaseguard_non_pinned_l1_hit_rate, 1)}</td>
+          <td class="num">${fmtPct(r.phaseguard_prefetch_waste_rate, 1)}</td>
+        </tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="9" class="num verdict-na">N/A</td></tr>`;
+    }
+
+    if (costTbody) {
+      const costRows = Array.isArray(benchmarkData?.cost_side_effects_summary)
+        ? benchmarkData.cost_side_effects_summary
+        : [];
+      const paretoRegs = benchmarkData?.pareto_grid_sensitivity?.regimes || {};
+      const overlapRows = Array.isArray(benchmarkData?.chunked_prefill_overlap_comparison)
+        ? benchmarkData.chunked_prefill_overlap_comparison
+        : [];
+      costTbody.innerHTML = costRows.length
+        ? costRows
+            .map((r) => {
+              const npDelta = isNum(r.non_pinned_l1_delta_pp)
+                ? `${r.non_pinned_l1_delta_pp >= 0 ? "+" : ""}${r.non_pinned_l1_delta_pp.toFixed(2)} pp`
+                : "--";
+              const pgGapObj = paretoRegs[r.regime];
+              const gapStr = pgGapObj && isNum(pgGapObj.adaptive_gap_to_best_grid_p95_ms)
+                ? `+${pgGapObj.adaptive_gap_to_best_grid_p95_ms.toFixed(2)} ms`
+                : "—";
+              const ovObj = overlapRows.find((x) => x.regime === r.regime);
+              const ovStr = ovObj && isNum(ovObj.overlap_p95_reduction_pct)
+                ? (Math.abs(ovObj.overlap_p95_reduction_pct) < 0.01 ? "0.00%" : `-${ovObj.overlap_p95_reduction_pct.toFixed(2)}%`)
+                : "--";
+              return `
+        <tr class="${r.regime === "mixed_production_diurnal" ? "row-pg" : ""}">
+          <td class="col-policy">${REGIME_LABELS[r.regime]?.[state.lang] || r.regime}</td>
+          <td class="num ${isNum(r.non_pinned_l1_delta_pp) && r.non_pinned_l1_delta_pp >= 0 ? "verdict-pass" : ""}">${npDelta}</td>
+          <td class="num">${r.radix_lru_live_evictions} → ${r.phaseguard_live_evictions}</td>
+          <td class="num">${fmtMs(r.demand_stall_attributed_to_prefetch_ms, 2, true)}</td>
+          <td class="num">${fmtGib(r.wasted_prefetch_gib, 2, true)} (${fmtPct(r.prefetch_waste_rate, 1)})</td>
+          <td class="num">${fmtGib(r.shed_reuse_recompute_gib, 3, true)}</td>
+          <td class="num">${gapStr}</td>
+          <td class="num">${ovStr}</td>
+        </tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="8" class="num verdict-na">N/A</td></tr>`;
+    }
   }
 
   /* --------------------------------------------------------------------------
@@ -2695,15 +2959,19 @@
 
   async function init() {
     bindEvents();
-    const [benchResp, replayResp] = await Promise.all([
+    const [benchResp, replayResp, gpuCalResp] = await Promise.all([
       fetch("data/benchmark_summary.json"),
       fetch("data/replay_snapshots.json"),
+      fetch("data/real_gpu_calibration.json").catch(() => null),
     ]);
     if (!benchResp.ok || !replayResp.ok) {
       throw new Error("Failed to load RadixPulse verified benchmark JSON data");
     }
     benchmarkData = await benchResp.json();
     replayData = await replayResp.json();
+    if (gpuCalResp && gpuCalResp.ok) {
+      realGpuCalData = await gpuCalResp.json();
+    }
 
     renderHeaderVerificationPills();
     applyI18n();

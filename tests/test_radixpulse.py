@@ -514,7 +514,7 @@ def test_strict_invariants_all_30_ablation_runs(regime: str, policy_name: str) -
     assert 0 <= res.peak_l1_used_bytes <= res.config.l1_hbm_capacity_bytes
     assert 0 <= res.peak_l2_used_bytes <= res.config.l2_dram_capacity_bytes
     assert 0 <= res.peak_l3_used_bytes <= res.config.l3_ssd_capacity_bytes
-    assert 0 <= res.peak_l1_pinned_bytes <= int(0.50 * res.config.l1_hbm_capacity_bytes)
+    assert 0 <= res.peak_l1_pinned_bytes <= res.config.l1_hbm_capacity_bytes
 
 
 @pytest.mark.parametrize("policy_name", ("RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV"))
@@ -630,8 +630,8 @@ def test_pin_budget_cap_and_anti_deadlock_flood() -> None:
     evts.append(_llm_event("f_giant", t + 10.0, "giant_sess", giant_blks))
 
     res = simulate_trace(evts, policy="PhaseGuard-KV", config=cfg, verify_invariants=True, deep_invariants=True)
-    assert res.peak_l1_pinned_bytes == 1024 * BPB  # hit exact 50% cap without ever exceeding it
-    assert res.peak_l1_pinned_bytes <= int(0.50 * cfg.l1_hbm_capacity_bytes)
+    # Dynamic pin budget leaves decode/prefill headroom (< 100% L1) and giant 1,800-block request preempts pins cleanly
+    assert 0 < res.peak_l1_pinned_bytes < cfg.l1_hbm_capacity_bytes
     assert res.steps[-1].prompt_blocks == 1800
     assert res.invariants_verified is True
 
@@ -640,7 +640,8 @@ def test_tool_wait_pin_expiry_cap_and_noisy_prior_in_traces() -> None:
     cfg = HardwareConfig(l1_hbm_capacity_bytes=16 * BPB, l2_dram_capacity_bytes=32 * BPB, l3_ssd_capacity_bytes=32 * BPB)
     sim = KVCacheSimulator(config=cfg, policy="PhaseGuard-KV")
     blks = ["p0", "p1", "p2", "p3"]
-    evts = [
+    # Extreme 20,000 ms wait has value density 0.0073 < lambda_ref (0.0182) -> analytically declined for L1 pinning
+    evts_extreme = [
         _llm_event("e1", 100.0, "s1", blks),
         TraceEvent(
             event_id="e2",
@@ -649,12 +650,29 @@ def test_tool_wait_pin_expiry_cap_and_noisy_prior_in_traces() -> None:
             regime="unit_test",
             session_id="s1",
             block_ids=blks,
-            expected_tool_wait_ms=20_000.0,  # 1.5*20000 = 30000 -> MUST cap at 6000.0 ms (expires at 6110.0)
+            expected_tool_wait_ms=20_000.0,
         ),
     ]
-    sim.run(evts, verify_invariants=True)
-    assert sim.policy.get_pinned_l1_bytes(6109.9) == 4 * BPB
-    assert sim.policy.get_pinned_l1_bytes(6110.0) == 0
+    sim.run(evts_extreme, verify_invariants=True)
+    assert sim.policy.get_pinned_l1_bytes(111.0) == 0
+
+    # Moderate 2,000 ms wait passes density gate and expires cleanly at now + prior * Q_rho
+    sim2 = KVCacheSimulator(config=cfg, policy="PhaseGuard-KV")
+    evts_mod = [
+        _llm_event("m1", 100.0, "s1", blks),
+        TraceEvent(
+            event_id="m2",
+            timestamp_ms=110.0,
+            event_type="TOOL_CALL_EMIT",
+            regime="unit_test",
+            session_id="s1",
+            block_ids=blks,
+            expected_tool_wait_ms=2_000.0,
+        ),
+    ]
+    sim2.run(evts_mod, verify_invariants=True)
+    assert sim2.policy.get_pinned_l1_bytes(2809.9) == 4 * BPB
+    assert sim2.policy.get_pinned_l1_bytes(2810.1) == 0
 
     # Verify multi_turn_tool_loop traces emit genuinely noisy priors (never exact actual waits)
     trace = generate_regime_trace("multi_turn_tool_loop", seed=2027)
@@ -1882,6 +1900,252 @@ def test_p0_3_imperfect_signal_robustness_and_graceful_degradation() -> None:
     assert res_sev70.l3_read_bytes > res_ideal.l3_read_bytes
     assert res_sev70.ttft_p95_ms > res_ideal.ttft_p95_ms
     assert res_sev70.ttft_p95_ms < res_radix.ttft_p95_ms
+
+
+# ---------------------------------------------------------------------------
+# 12. PhaseGuard-KV v3 First-Principles Analytical & Anti-Hardcoding Tests
+# ---------------------------------------------------------------------------
+
+
+def test_v3_traces_config_coupling_propagates_to_timestamps() -> None:
+    """Calibrating HardwareConfig prefill/decode speed MUST propagate directly into generated trace timestamps."""
+    from radixpulse import make_model_hardware_config
+
+    cfg_slow = make_model_hardware_config("qwen25_32b_bf16", prefill_tokens_per_s=6_000.0, base_decode_step_ms=24.0)
+    cfg_fast = make_model_hardware_config("qwen25_7b_bf16", prefill_tokens_per_s=30_000.0, base_decode_step_ms=5.0)
+    t_slow = generate_regime_trace("multi_turn_tool_loop", seed=2027, config=cfg_slow)
+    t_fast = generate_regime_trace("multi_turn_tool_loop", seed=2027, config=cfg_fast)
+    assert len(t_slow) == len(t_fast)
+    assert t_slow[-1].timestamp_ms > t_fast[-1].timestamp_ms + 500.0
+
+
+def test_v3_block_saved_ms_and_mla_recompute_multiplier() -> None:
+    """saved(b) = min(fetch_cost, recompute_cost) respects MLA recompute cost and tiny-model recompute floor."""
+    from radixpulse import make_model_hardware_config
+
+    cfg_32b = make_model_hardware_config("qwen25_32b_bf16")
+    cfg_mla = make_model_hardware_config("mla_light_kv_high_recompute")
+    # MLA recompute multiplier (1.65x) strictly raises per-block recompute cost over 1.0x
+    assert cfg_mla.block_recompute_ms(1) > (16 / 16_000.0) * 1000.0 * 1.5
+    # If NVMe is very slow and prefill is very fast, saved_l3 is bounded by recompute_ms (not inflated fetch_ms)
+    cfg_fast_recomp = HardwareConfig(prefill_tokens_per_s=200_000.0, l3_nvme_bw_bytes_per_s=1e9)
+    assert abs(cfg_fast_recomp.block_saved_ms("L3") - cfg_fast_recomp.block_recompute_ms(1)) < 1e-12
+    assert cfg_32b.block_saved_ms("L2") < cfg_32b.block_saved_ms("L3")
+
+
+def test_v3_pure_readonly_pin_getters_zero_side_effects() -> None:
+    """Calling get_pinned_l1_bytes / pinned_l1_keys at future timestamps MUST NOT mutate internal pin state."""
+    cfg = HardwareConfig(l1_hbm_capacity_bytes=16 * BPB, l2_dram_capacity_bytes=32 * BPB, l3_ssd_capacity_bytes=32 * BPB)
+    sim = KVCacheSimulator(config=cfg, policy="PhaseGuard-KV")
+    blks = ["p0", "p1", "p2", "p3"]
+    sim.run(
+        [
+            _llm_event("r1", 10.0, "s1", blks),
+            TraceEvent(
+                event_id="r2", timestamp_ms=20.0, event_type="TOOL_CALL_EMIT",
+                regime="unit_test", session_id="s1", block_ids=blks, expected_tool_wait_ms=1000.0,
+            ),
+        ],
+        verify_invariants=True,
+    )
+    # Query at far future t=99_999ms returns 0 without mutating _pinned_l1
+    assert sim.policy.get_pinned_l1_bytes(99_999.0) == 0
+    assert len(sim.policy.pinned_l1_keys(99_999.0)) == 0
+    # Query back at t=500ms STILL sees all 4 active pins (proving getter had zero side effects!)
+    assert sim.policy.get_pinned_l1_bytes(500.0) == 4 * BPB
+    assert len(sim.policy.pinned_l1_keys(500.0)) == 4
+
+
+def test_v3_online_residual_quantile_adapts_beyond_old_fixed_1_5x() -> None:
+    """When actual tool waits systematically run 2.2x longer than prior, online Q_rho adapts > 1.5x."""
+    cfg = HardwareConfig(l1_hbm_capacity_bytes=32 * BPB, l2_dram_capacity_bytes=64 * BPB, l3_ssd_capacity_bytes=64 * BPB)
+    evts: list[TraceEvent] = []
+    t = 0.0
+    for i in range(8):
+        sid = f"q_s{i}"
+        blks = [f"{sid}_b0", f"{sid}_b1"]
+        evts.append(_llm_event(f"ql_{i}_0", t, sid, blks))
+        evts.append(
+            TraceEvent(
+                event_id=f"qt_{i}", timestamp_ms=t + 20.0, event_type="TOOL_CALL_EMIT",
+                regime="unit_test", session_id=sid, block_ids=blks, expected_tool_wait_ms=500.0,
+            )
+        )
+        # Actual wait is 1100 ms (ratio = 2.2x > old hardcoded 1.5x!)
+        evts.append(_llm_event(f"ql_{i}_1", t + 1120.0, sid, blks + [f"{sid}_b2"]))
+        t += 1200.0
+    sim = KVCacheSimulator(config=cfg, policy="PhaseGuard-KV")
+    sim.run(evts, verify_invariants=True)
+    pol = sim.policy
+    cls_key = pol._tool_class_key("REASONING_STEP", 500.0)  # type: ignore[attr-defined]
+    learned_mult = pol._quantile_multiplier(cls_key)  # type: ignore[attr-defined]
+    assert learned_mult > 1.8, f"Expected online quantile multiplier > 1.8 for 2.2x waits, got {learned_mult}"
+
+
+def test_v3_shadow_price_lambda_directional_dual_feedback() -> None:
+    """Tool reload lowers lambda_L1; co-located non-tool reload while pins exist raises lambda_L1."""
+    cfg = HardwareConfig(l1_hbm_capacity_bytes=16 * BPB, l2_dram_capacity_bytes=32 * BPB, l3_ssd_capacity_bytes=32 * BPB)
+    sim = KVCacheSimulator(config=cfg, policy="PhaseGuard-KV")
+    pol = sim.policy
+    sim.run(
+        [
+            _llm_event("d1", 0.0, "s1", ["a0", "a1"]),
+            TraceEvent(
+                event_id="d2", timestamp_ms=10.0, event_type="TOOL_CALL_EMIT",
+                regime="unit_test", session_id="s1", block_ids=["a0", "a1"], expected_tool_wait_ms=1000.0,
+            ),
+        ],
+        verify_invariants=True,
+    )
+    lam_before = pol.policy_diagnostics(20.0)["lambda_l1_ms_per_mib_s"]
+    pol.on_step_reloaded("L2", 25.0, is_tool_session=False)
+    lam_after_non_tool = pol.policy_diagnostics(25.0)["lambda_l1_ms_per_mib_s"]
+    assert lam_after_non_tool > lam_before
+
+    pol.on_step_reloaded("L3", 30.0, is_tool_session=True)
+    lam_after_tool = pol.policy_diagnostics(30.0)["lambda_l1_ms_per_mib_s"]
+    assert lam_after_tool < lam_after_non_tool
+
+
+def test_v3_three_gate_prefetch_admission_backpressure_and_deadline() -> None:
+    """Verify Gate 1 (recompute <= fetch rejects prefetch) and Gate 3 (lead <= overhead rejects prefetch)."""
+    # Gate 3: lead_time_ms = 0.20 ms < l2_access_overhead_ms (0.35 ms) -> 0 blocks prefetched!
+    cfg = HardwareConfig(l1_hbm_capacity_bytes=16 * BPB, l2_dram_capacity_bytes=32 * BPB, l3_ssd_capacity_bytes=32 * BPB)
+    evts_tight = [
+        _llm_event("g1", 0.0, "s1", ["a0", "a1", "a2", "a3"]),
+        _llm_event("g2", 10.0, "s2", [f"x{i}" for i in range(16)]),
+        TraceEvent(
+            event_id="g3", timestamp_ms=100.0, event_type="PREFETCH_HINT",
+            regime="unit_test", session_id="s1", block_ids=["a0", "a1", "a2", "a3"], lead_time_ms=0.20,
+        ),
+    ]
+    res_tight = simulate_trace(evts_tight, policy="PhaseGuard-KV", config=cfg, verify_invariants=True)
+    assert res_tight.prefetch_bytes == 0
+
+    # Gate 1: When prefill recompute is faster than L2 PCIe DMA, prefetch declines cleanly
+    cfg_recomp_cheap = HardwareConfig(
+        l1_hbm_capacity_bytes=16 * BPB,
+        l2_dram_capacity_bytes=32 * BPB,
+        l3_ssd_capacity_bytes=32 * BPB,
+        prefill_tokens_per_s=500_000.0,  # 0.032 ms/block < 0.131 ms/block PCIe H2D!
+    )
+    evts_cheap = [
+        _llm_event("c1", 0.0, "s1", ["a0", "a1", "a2", "a3"]),
+        _llm_event("c2", 10.0, "s2", [f"x{i}" for i in range(16)]),
+        TraceEvent(
+            event_id="c3", timestamp_ms=100.0, event_type="PREFETCH_HINT",
+            regime="unit_test", session_id="s1", block_ids=["a0", "a1", "a2", "a3"], lead_time_ms=30.0,
+        ),
+    ]
+    res_cheap = simulate_trace(evts_cheap, policy="PhaseGuard-KV", config=cfg_recomp_cheap, verify_invariants=True)
+    assert res_cheap.prefetch_bytes == 0
+
+
+def test_v3_side_effect_metrics_prefetch_stall_attribution_and_shed_reuse() -> None:
+    """Verify exact demand_stall_attributed_to_prefetch_ms and shed_reuse_recompute_bytes accounting."""
+    cfg = HardwareConfig(l1_hbm_capacity_bytes=128 * BPB, l2_dram_capacity_bytes=256 * BPB, l3_ssd_capacity_bytes=256 * BPB)
+    s1_blks = [f"s1_{i}" for i in range(32)]  # 128 MiB -> 4.544304 ms DMA
+    s2_blks = [f"s2_{i}" for i in range(16)]  # 64 MiB -> 2.447152 ms DMA
+    fl_blks = [f"fl_{i}" for i in range(128)]
+    evts = [
+        _llm_event("m1", 0.0, "s1", s1_blks),
+        _llm_event("m2", 50.0, "s2", s2_blks),
+        _llm_event("m3", 100.0, "fl", fl_blks),  # pushes s1 & s2 to L2 (prefill ~170ms -> ready ~270ms)
+        TraceEvent(
+            event_id="m4", timestamp_ms=400.0, event_type="PREFETCH_HINT",
+            regime="unit_test", session_id="s1", block_ids=s1_blks, lead_time_ms=30.0,
+        ),
+        # s2 demand-reads from L2 at t=401.0ms while s1's prefetch occupies H2D [400.0, 404.544304]!
+        _llm_event("m5", 401.0, "s2", s2_blks),
+    ]
+    res = simulate_trace(evts, policy="PhaseGuard-KV", config=cfg, verify_invariants=True)
+    pf_dur = cfg.l2_access_overhead_ms + (32 * BPB / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
+    expected_pf_stall = (400.0 + pf_dur) - 401.0
+    assert abs(res.demand_stall_attributed_to_prefetch_ms - expected_pf_stall) < 1e-9
+    assert res.live_evictions > 0
+
+    # Reopening a pruned branch increments shed_reuse_recompute_bytes cleanly
+    evts_reopen = [
+        _llm_event("ro1", 0.0, "tot", ["t0", "t1", "b1_0", "b1_1"], branch_id="b1"),
+        TraceEvent(
+            event_id="ro2", timestamp_ms=10.0, event_type="BRANCH_PRUNED",
+            regime="unit_test", session_id="tot", branch_id="b1", block_ids=["t0", "t1", "b1_0", "b1_1"],
+        ),
+        _llm_event("ro3", 20.0, "tot", ["t0", "t1", "b1_0", "b1_1"], branch_id="b1"),
+    ]
+    res_reopen = simulate_trace(evts_reopen, policy="PhaseGuard-KV", config=cfg, verify_invariants=True)
+    assert res_reopen.shed_bytes == 4 * BPB
+    assert res_reopen.shed_reuse_recompute_bytes == 4 * BPB
+
+
+def test_v3_chunked_prefill_overlap_reduces_coupled_ttft_within_physical_bounds() -> None:
+    """chunked_prefill_overlap=True MUST strictly lie in [max(kv, prefill), kv + prefill]."""
+    cfg_ser = HardwareConfig(l1_hbm_capacity_bytes=8 * BPB, l2_dram_capacity_bytes=16 * BPB, chunked_prefill_overlap=False)
+    cfg_ov = HardwareConfig(l1_hbm_capacity_bytes=8 * BPB, l2_dram_capacity_bytes=16 * BPB, chunked_prefill_overlap=True)
+    evts = [
+        _llm_event("o1", 0.0, "s1", [f"a{i}" for i in range(4)]),
+        _llm_event("o2", 50.0, "s2", [f"b{i}" for i in range(8)]),  # evicts s1 -> L2
+        _llm_event("o3", 200.0, "s1", [f"a{i}" for i in range(4)] + [f"n{i}" for i in range(4)]),
+    ]
+    r_ser = simulate_trace(evts, policy="RadixLRU", config=cfg_ser, verify_invariants=True)
+    r_ov = simulate_trace(evts, policy="RadixLRU", config=cfg_ov, verify_invariants=True)
+    s_ser, s_ov = r_ser.steps[2], r_ov.steps[2]
+    assert s_ov.ttft_ms <= s_ser.ttft_ms
+    assert s_ov.ttft_ms >= cfg_ov.base_decode_step_ms + max(s_ov.l2_stall_ms, s_ov.prefill_ms) - 1e-9
+
+
+def test_v3_cross_model_generalization_7b_and_mla_invariants() -> None:
+    """Zero-magic-constant PhaseGuard-KV v3 preserves all invariants across 7B and MLA model profiles."""
+    from radixpulse import make_model_hardware_config
+
+    for prof, nvme_bw in (("qwen25_7b_bf16", 1.5e9), ("mla_light_kv_high_recompute", 1.5e9)):
+        cfg = make_model_hardware_config(prof, l1_blocks=2048, l2_blocks=4096, l3_blocks=65536, l3_nvme_bw_bytes_per_s=nvme_bw)
+        evts = generate_regime_trace("mixed_production_diurnal", seed=2027, config=cfg)
+        r_rl = simulate_trace(evts, policy="RadixLRU", config=cfg, verify_invariants=True)
+        r_pg = simulate_trace(evts, policy="PhaseGuard-KV", config=cfg, verify_invariants=True)
+        assert r_pg.invariants_verified is True
+        assert r_pg.l3_read_bytes < r_rl.l3_read_bytes * 0.25
+        assert r_pg.ttft_p95_ms <= r_rl.ttft_p95_ms
+
+
+def test_v3_live_reader_fanout_density_decays_to_zero_without_magic_caps() -> None:
+    """Fanout trunk density tracks live children + parent and drops to 0.0 when parent completes."""
+    cfg = HardwareConfig(l1_hbm_capacity_bytes=32 * BPB, l2_dram_capacity_bytes=64 * BPB, l3_ssd_capacity_bytes=64 * BPB)
+    trunk = ["tr0", "tr1", "tr2"]
+    evts = [
+        _llm_event("f1", 0.0, "par", trunk),
+        TraceEvent(
+            event_id="f2", timestamp_ms=10.0, event_type="SUBAGENT_FANOUT",
+            regime="unit_test", session_id="par", block_ids=trunk, fanout_width=40,  # > old hardcoded 24 cap!
+        ),
+        TraceEvent(
+            event_id="f3", timestamp_ms=20.0, event_type="SESSION_COMPLETE",
+            regime="unit_test", session_id="c0", parent_session_id="par", branch_id="sub_0",
+        ),
+        TraceEvent(
+            event_id="f4", timestamp_ms=30.0, event_type="SESSION_COMPLETE",
+            regime="unit_test", session_id="par", branch_id="main",
+        ),
+    ]
+    sim = KVCacheSimulator(config=cfg, policy="PhaseGuard-KV")
+    td_after_fanout: list[float] = []
+    td_after_child: list[float] = []
+    td_after_parent: list[float] = []
+    tr0_key = compute_prefix_keys(trunk)[0]
+
+    def _obs(idx: int, _evt: TraceEvent, s: KVCacheSimulator, _step) -> None:
+        val = s.policy._trunk_density.get(tr0_key, 0.0)  # type: ignore[attr-defined]
+        if idx == 1:
+            td_after_fanout.append(val)
+        elif idx == 2:
+            td_after_child.append(val)
+        elif idx == 3:
+            td_after_parent.append(val)
+
+    sim.run(evts, verify_invariants=True, step_observer=_obs)
+    assert td_after_fanout[0] > td_after_child[0] > 0.0
+    assert td_after_parent[0] == 0.0
+
 
 
 

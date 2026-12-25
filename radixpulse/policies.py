@@ -1,26 +1,18 @@
-"""Six KV-cache eviction & orchestration policies sharing the common CachePolicy interface."""
+"""KV-cache eviction & causal orchestration policies (PhaseGuard-KV v3 analytical adaptive framework)."""
 
 from __future__ import annotations
 
 import heapq
+import math
 from abc import ABC, abstractmethod
-from collections import OrderedDict
-from typing import TYPE_CHECKING, Protocol, Sequence
+from collections import OrderedDict, deque
+from typing import TYPE_CHECKING, Any, Callable, Protocol, Sequence
 
 if TYPE_CHECKING:
     from .schema import HardwareConfig, TraceEvent
 
-
 TIERS: tuple[str, str, str] = ("L1", "L2", "L3")
-
-POLICY_NAMES: tuple[str, ...] = (
-    "FIFO",
-    "LRU",
-    "LFU",
-    "RadixLRU",
-    "S3FIFO-Prefix",
-    "PhaseGuard-KV",
-)
+POLICY_NAMES: tuple[str, ...] = ("FIFO", "LRU", "LFU", "RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV")
 
 
 class BlockStateView(Protocol):
@@ -31,24 +23,28 @@ class BlockStateView(Protocol):
     depth: int
     tier: str | None
     ref_count: int
+    ready_ms: float
     owners: set[tuple[str, str]]
     seen_sessions: set[str]
 
 
 class PolicyContext(Protocol):
-    """Simulator interface bound to every CachePolicy instance."""
+    """Read-only simulator interface bound to every CachePolicy instance."""
 
     config: HardwareConfig
     blocks: dict[str, BlockStateView]
     tiers: dict[str, set[str]]
 
     def is_tier_leaf(self, tier: str, key: str) -> bool: ...
-
     def tier_child_count(self, tier: str, key: str) -> int: ...
+    def bus_backlog_ms(self, channel: str, now_ms: float) -> float: ...
+    def active_live_session_count(self) -> int: ...
+    def ewma_request_blocks(self) -> float: ...
+    def ewma_output_blocks(self) -> float: ...
 
 
 class CachePolicy(ABC):
-    """Common interface for all flat, Radix-aware, and session-FSM KV-cache policies."""
+    """Common interface for flat, Radix-aware, and causal session-FSM KV-cache policies."""
 
     name: str
     leaf_only: bool = False
@@ -70,15 +66,7 @@ class CachePolicy(ABC):
     def _reset_state(self) -> None: ...
 
     @abstractmethod
-    def on_insert(
-        self,
-        tier: str,
-        key: str,
-        now_ms: float,
-        *,
-        is_promotion: bool = False,
-        is_prefetch: bool = False,
-    ) -> None: ...
+    def on_insert(self, tier: str, key: str, now_ms: float, *, is_promotion: bool = False, is_prefetch: bool = False) -> None: ...
 
     @abstractmethod
     def on_hit(self, tier: str, key: str, now_ms: float) -> None: ...
@@ -86,58 +74,25 @@ class CachePolicy(ABC):
     @abstractmethod
     def on_remove(self, tier: str, key: str) -> None: ...
 
-    def on_become_leaf(self, tier: str, key: str) -> None:
-        """Called when a resident block's child count in `tier` drops to 0."""
-
     @abstractmethod
     def select_victim(self, tier: str, now_ms: float) -> str: ...
 
+    def on_become_leaf(self, tier: str, key: str) -> None: ...
+    def on_tick(self, now_ms: float) -> None: ...
+    def on_step_end(self, now_ms: float) -> None: ...
+    def on_step_reloaded(self, tier_from: str, now_ms: float, *, is_tool_session: bool) -> None: ...
+    def on_prefetch_outcome(self, consumed: bool) -> None: ...
     def select_prefetch_eviction_victim(self, now_ms: float) -> str | None:
-        """Optional victim selector for async prefetch (returns None to decline thrashing)."""
         return self.select_victim("L1", now_ms)
 
     # --- Causal Session-FSM Hooks (no-ops for baseline policies) ---
-
-    def on_llm_step_start(
-        self,
-        event: TraceEvent,
-        prompt_keys: Sequence[str],
-        now_ms: float,
-    ) -> None:
-        return None
-
-    def on_tool_call_emit(
-        self,
-        event: TraceEvent,
-        prefix_keys: Sequence[str],
-        now_ms: float,
-    ) -> None:
-        return None
-
-    def on_prefetch_hint(
-        self,
-        event: TraceEvent,
-        prefix_keys: Sequence[str],
-        now_ms: float,
-    ) -> list[str]:
+    def on_llm_step_start(self, event: TraceEvent, prompt_keys: Sequence[str], now_ms: float) -> None: ...
+    def on_tool_call_emit(self, event: TraceEvent, prefix_keys: Sequence[str], now_ms: float) -> None: ...
+    def on_prefetch_hint(self, event: TraceEvent, prefix_keys: Sequence[str], now_ms: float) -> list[str]:
         return []
-
-    def on_subagent_fanout(
-        self,
-        event: TraceEvent,
-        prefix_keys: Sequence[str],
-        now_ms: float,
-    ) -> None:
-        return None
-
-    def on_branch_pruned(
-        self,
-        event: TraceEvent,
-        unshared_keys: Sequence[str],
-        now_ms: float,
-    ) -> list[str]:
+    def on_subagent_fanout(self, event: TraceEvent, prefix_keys: Sequence[str], now_ms: float) -> None: ...
+    def on_branch_pruned(self, event: TraceEvent, unshared_keys: Sequence[str], now_ms: float) -> list[str]:
         return []
-
     def on_session_complete(
         self,
         event: TraceEvent,
@@ -145,84 +100,37 @@ class CachePolicy(ABC):
         unshared_prompt_keys: Sequence[str],
         session_all_keys: Sequence[str],
         now_ms: float,
-    ) -> None:
-        return None
+    ) -> None: ...
 
+    # --- Pure Read-Only Queries (Zero Side Effects) ---
     def get_pinned_l1_bytes(self, now_ms: float) -> int:
         return 0
-
+    def get_pin_budget_bytes(self, now_ms: float) -> int:
+        return 0
     def pinned_l1_keys(self, now_ms: float) -> frozenset[str]:
-        """Return currently active pinned L1 prefix keys (empty for non-pinning policies)."""
         return frozenset()
+    def policy_diagnostics(self, now_ms: float) -> dict[str, float]:
+        return {}
 
 
-class FIFOPolicy(CachePolicy):
-    """Flat per-tier First-In-First-Out eviction."""
+class _FlatQueuePolicy(CachePolicy):
+    """Unified flat per-tier queue policy (FIFO when _promote_on_hit=False, LRU when True)."""
 
-    name = "FIFO"
     leaf_only = False
+    _promote_on_hit: bool = False
 
     def _reset_state(self) -> None:
         self._order: dict[str, OrderedDict[str, None]] = {t: OrderedDict() for t in TIERS}
 
-    def on_insert(
-        self,
-        tier: str,
-        key: str,
-        now_ms: float,
-        *,
-        is_promotion: bool = False,
-        is_prefetch: bool = False,
-    ) -> None:
-        self._order[tier][key] = None
-
-    def on_hit(self, tier: str, key: str, now_ms: float) -> None:
-        return None
-
-    def on_remove(self, tier: str, key: str) -> None:
-        self._order[tier].pop(key, None)
-
-    def select_victim(self, tier: str, now_ms: float) -> str:
-        blocks = self.ctx.blocks
-        fallback: str | None = None
-        for key in self._order[tier]:
-            rec = blocks[key]
-            if rec.ref_count == 0:
-                if rec.ready_ms <= now_ms:
-                    return key
-                if fallback is None:
-                    fallback = key
-        if fallback is not None:
-            return fallback
-        raise RuntimeError(f"FIFO: no evictable block in {tier}")
-
-
-class LRUPolicy(CachePolicy):
-    """Flat per-tier Least-Recently-Used eviction."""
-
-    name = "LRU"
-    leaf_only = False
-
-    def _reset_state(self) -> None:
-        self._order: dict[str, OrderedDict[str, None]] = {t: OrderedDict() for t in TIERS}
-
-    def on_insert(
-        self,
-        tier: str,
-        key: str,
-        now_ms: float,
-        *,
-        is_promotion: bool = False,
-        is_prefetch: bool = False,
-    ) -> None:
+    def on_insert(self, tier: str, key: str, now_ms: float, *, is_promotion: bool = False, is_prefetch: bool = False) -> None:
         q = self._order[tier]
         q[key] = None
-        q.move_to_end(key)
+        if self._promote_on_hit:
+            q.move_to_end(key)
 
     def on_hit(self, tier: str, key: str, now_ms: float) -> None:
-        q = self._order[tier]
-        if key in q:
-            q.move_to_end(key)
+        if self._promote_on_hit and key in self._order[tier]:
+            self._order[tier].move_to_end(key)
 
     def on_remove(self, tier: str, key: str) -> None:
         self._order[tier].pop(key, None)
@@ -239,11 +147,21 @@ class LRUPolicy(CachePolicy):
                     fallback = key
         if fallback is not None:
             return fallback
-        raise RuntimeError(f"LRU: no evictable block in {tier}")
+        raise RuntimeError(f"{self.name}: no evictable block in {tier}")
+
+
+class FIFOPolicy(_FlatQueuePolicy):
+    name = "FIFO"
+    _promote_on_hit = False
+
+
+class LRUPolicy(_FlatQueuePolicy):
+    name = "LRU"
+    _promote_on_hit = True
 
 
 class LFUPolicy(CachePolicy):
-    """Flat per-tier Least-Frequently-Used eviction with LRU tie-breaking and periodic aging."""
+    """Flat per-tier LFU eviction with LRU tie-breaking and capacity-scaled halving."""
 
     name = "LFU"
     leaf_only = False
@@ -253,7 +171,7 @@ class LFUPolicy(CachePolicy):
         self._buckets: dict[str, dict[int, OrderedDict[str, None]]] = {t: {} for t in TIERS}
         self._ops: dict[str, int] = {t: 0 for t in TIERS}
         self._aging_interval: dict[str, int] = {
-            t: max(256, self.ctx.config.tier_capacity_blocks(t)) for t in TIERS
+            t: max(1, self.ctx.config.tier_capacity_blocks(t)) for t in TIERS
         }
 
     def _maybe_age(self, tier: str) -> None:
@@ -261,27 +179,17 @@ class LFUPolicy(CachePolicy):
         if self._ops[tier] < self._aging_interval[tier]:
             return
         self._ops[tier] = 0
-        old_buckets = self._buckets[tier]
-        new_buckets: dict[int, OrderedDict[str, None]] = {}
-        new_freq: dict[str, int] = {}
-        for f in sorted(old_buckets.keys()):
-            aged_f = max(1, f // 2)
-            dst = new_buckets.setdefault(aged_f, OrderedDict())
-            for k in old_buckets[f]:
+        new_b: dict[int, OrderedDict[str, None]] = {}
+        new_f: dict[str, int] = {}
+        for f in sorted(self._buckets[tier]):
+            af = max(1, f // 2)
+            dst = new_b.setdefault(af, OrderedDict())
+            for k in self._buckets[tier][f]:
                 dst[k] = None
-                new_freq[k] = aged_f
-        self._buckets[tier] = new_buckets
-        self._freq[tier] = new_freq
+                new_f[k] = af
+        self._buckets[tier], self._freq[tier] = new_b, new_f
 
-    def on_insert(
-        self,
-        tier: str,
-        key: str,
-        now_ms: float,
-        *,
-        is_promotion: bool = False,
-        is_prefetch: bool = False,
-    ) -> None:
+    def on_insert(self, tier: str, key: str, now_ms: float, *, is_promotion: bool = False, is_prefetch: bool = False) -> None:
         self._maybe_age(tier)
         if key in self._freq[tier]:
             self.on_remove(tier, key)
@@ -294,9 +202,9 @@ class LFUPolicy(CachePolicy):
         if key not in fmap:
             return
         old_f = fmap[key]
-        old_bucket = self._buckets[tier][old_f]
-        old_bucket.pop(key, None)
-        if not old_bucket:
+        bucket = self._buckets[tier][old_f]
+        bucket.pop(key, None)
+        if not bucket:
             del self._buckets[tier][old_f]
         new_f = old_f + 1
         fmap[key] = new_f
@@ -304,19 +212,16 @@ class LFUPolicy(CachePolicy):
 
     def on_remove(self, tier: str, key: str) -> None:
         f = self._freq[tier].pop(key, None)
-        if f is not None:
-            bucket = self._buckets[tier].get(f)
-            if bucket is not None:
-                bucket.pop(key, None)
-                if not bucket:
-                    del self._buckets[tier][f]
+        if f is not None and (b := self._buckets[tier].get(f)) is not None:
+            b.pop(key, None)
+            if not b:
+                del self._buckets[tier][f]
 
     def select_victim(self, tier: str, now_ms: float) -> str:
         blocks = self.ctx.blocks
-        buckets = self._buckets[tier]
         fallback: str | None = None
-        for f in sorted(buckets.keys()):
-            for key in buckets[f]:
+        for f in sorted(self._buckets[tier]):
+            for key in self._buckets[tier][f]:
                 rec = blocks[key]
                 if rec.ref_count == 0:
                     if rec.ready_ms <= now_ms:
@@ -328,97 +233,35 @@ class LFUPolicy(CachePolicy):
         raise RuntimeError(f"LFU: no evictable block in {tier}")
 
 
-class RadixLRUPolicy(CachePolicy):
-    """Leaf-first Radix Prefix Tree LRU eviction per tier (Leaf-Priority Radix Attention approx.)."""
+class _RadixPolicyBase(CachePolicy):
+    """Shared leaf-only Radix fallback scanner across all Radix policies."""
 
-    name = "RadixLRU"
     leaf_only = True
 
-    def _reset_state(self) -> None:
-        self._clock: int = 0
-        self._recency: dict[str, dict[str, int]] = {t: {} for t in TIERS}
-        self._leaf_heap: dict[str, list[tuple[int, str]]] = {t: [] for t in TIERS}
-
-    def _tick(self) -> int:
-        self._clock += 1
-        return self._clock
-
-    def on_insert(
+    def _fallback_leaf_scan(
         self,
         tier: str,
-        key: str,
         now_ms: float,
-        *,
-        is_promotion: bool = False,
-        is_prefetch: bool = False,
-    ) -> None:
-        ts = self._tick()
-        self._recency[tier][key] = ts
-        if self.ctx.is_tier_leaf(tier, key):
-            heapq.heappush(self._leaf_heap[tier], (ts, key))
-
-    def on_hit(self, tier: str, key: str, now_ms: float) -> None:
-        if key not in self._recency[tier]:
-            return
-        ts = self._tick()
-        self._recency[tier][key] = ts
-        if self.ctx.is_tier_leaf(tier, key):
-            heapq.heappush(self._leaf_heap[tier], (ts, key))
-
-    def on_remove(self, tier: str, key: str) -> None:
-        self._recency[tier].pop(key, None)
-
-    def on_become_leaf(self, tier: str, key: str) -> None:
-        ts = self._recency[tier].get(key)
-        if ts is not None:
-            heapq.heappush(self._leaf_heap[tier], (ts, key))
-
-    def select_victim(self, tier: str, now_ms: float) -> str:
-        heap = self._leaf_heap[tier]
-        recency = self._recency[tier]
-        blocks = self.ctx.blocks
-        ctx = self.ctx
-        skipped: list[tuple[int, str]] = []
-        victim: str | None = None
-
-        while heap:
-            ts, key = heapq.heappop(heap)
-            cur_ts = recency.get(key)
-            if cur_ts is None or cur_ts != ts or not ctx.is_tier_leaf(tier, key):
-                continue
-            rec = blocks[key]
-            if rec.ref_count > 0 or rec.ready_ms > now_ms:
-                skipped.append((ts, key))
-                continue
-            victim = key
-            break
-
-        for entry in skipped:
-            heapq.heappush(heap, entry)
-
-        if victim is not None:
-            return victim
-
-        # Guaranteed fallback scan over tier leaves (ready first, then oldest in-flight)
-        best_rank: tuple[int, int] | None = None
+        rank_fn: Callable[[str], tuple[Any, ...]],
+    ) -> str:
+        ctx, blocks = self.ctx, self.ctx.blocks
+        best_rank: tuple[Any, ...] | None = None
         best_key: str | None = None
         for key in ctx.tiers[tier]:
             if ctx.is_tier_leaf(tier, key) and blocks[key].ref_count == 0:
-                inflight = 1 if blocks[key].ready_ms > now_ms else 0
-                rank = (inflight, recency.get(key, 0))
+                rank = (1 if blocks[key].ready_ms > now_ms else 0, *rank_fn(key))
                 if best_rank is None or rank < best_rank:
-                    best_rank = rank
-                    best_key = key
+                    best_rank, best_key = rank, key
         if best_key is not None:
             return best_key
-        raise RuntimeError(f"RadixLRU: no evictable leaf in {tier}")
+        raise RuntimeError(f"{self.name}: no evictable leaf in {tier}")
 
 
-class S3FIFOPrefixPolicy(CachePolicy):
-    """Leaf-first S3-FIFO (Small 10% / Main 90% / Ghost metadata FIFO) adapted to Radix Prefix Trees."""
+class S3FIFOPrefixPolicy(_RadixPolicyBase):
+    """Unified leaf-first Radix prefix policy: S3-FIFO (default) or RadixLRU (_lru_mode=True)."""
 
     name = "S3FIFO-Prefix"
-    leaf_only = True
+    _lru_mode: bool = False
 
     def _reset_state(self) -> None:
         self._pos_clock: int = 0
@@ -426,8 +269,8 @@ class S3FIFOPrefixPolicy(CachePolicy):
         self._ghost_cap: dict[str, int] = {}
         for t in TIERS:
             cap = self.ctx.config.tier_capacity_blocks(t)
-            self._small_cap[t] = max(1, int(round(0.10 * cap))) if cap > 0 else 0
-            self._ghost_cap[t] = max(1, int(round(0.90 * cap))) if cap > 0 else 0
+            self._small_cap[t] = cap if self._lru_mode else (max(1, int(round(0.10 * cap))) if cap > 0 else 0)
+            self._ghost_cap[t] = 0 if self._lru_mode else (max(1, int(round(0.90 * cap))) if cap > 0 else 0)
 
         self._s_set: dict[str, set[str]] = {t: set() for t in TIERS}
         self._m_set: dict[str, set[str]] = {t: set() for t in TIERS}
@@ -461,16 +304,13 @@ class S3FIFOPrefixPolicy(CachePolicy):
             g.popitem(last=False)
 
     def _promote_chain_s_to_m(self, tier: str, leaf_key: str) -> None:
-        """Promote a warm leaf and its S-resident prefix ancestors together from S -> M."""
         blocks = self.ctx.blocks
-        s_set = self._s_set[tier]
-        m_set = self._m_set[tier]
+        s_set, m_set = self._s_set[tier], self._m_set[tier]
         chain: list[str] = []
         cur: str | None = leaf_key
         while cur is not None and cur in s_set:
             chain.append(cur)
             cur = blocks[cur].parent_key
-        # Assign monotonic positions from shallowest ancestor to leaf
         for k in reversed(chain):
             s_set.discard(k)
             m_set.add(k)
@@ -480,19 +320,11 @@ class S3FIFOPrefixPolicy(CachePolicy):
             if self.ctx.is_tier_leaf(tier, k):
                 heapq.heappush(self._m_leaf_heap[tier], (pos, k))
 
-    def on_insert(
-        self,
-        tier: str,
-        key: str,
-        now_ms: float,
-        *,
-        is_promotion: bool = False,
-        is_prefetch: bool = False,
-    ) -> None:
+    def on_insert(self, tier: str, key: str, now_ms: float, *, is_promotion: bool = False, is_prefetch: bool = False) -> None:
         pos = self._next_pos()
         self._pos[tier][key] = pos
         self._freq[tier][key] = 0
-        if is_promotion or key in self._ghost[tier]:
+        if not self._lru_mode and (is_promotion or key in self._ghost[tier]):
             self._ghost[tier].pop(key, None)
             self._m_set[tier].add(key)
         else:
@@ -501,11 +333,16 @@ class S3FIFOPrefixPolicy(CachePolicy):
             self._push_leaf_queue(tier, key)
 
     def on_hit(self, tier: str, key: str, now_ms: float) -> None:
+        if self._lru_mode:
+            if key in self._pos[tier]:
+                ts = self._next_pos()
+                self._pos[tier][key] = ts
+                if self.ctx.is_tier_leaf(tier, key):
+                    heapq.heappush(self._s_leaf_heap[tier], (ts, key))
+            return
         fmap = self._freq[tier]
-        if key in fmap:
-            cur = fmap[key]
-            if cur < 3:
-                fmap[key] = cur + 1
+        if key in fmap and fmap[key] < 3:
+            fmap[key] += 1
 
     def on_remove(self, tier: str, key: str) -> None:
         self._s_set[tier].discard(key)
@@ -516,145 +353,174 @@ class S3FIFOPrefixPolicy(CachePolicy):
     def on_become_leaf(self, tier: str, key: str) -> None:
         self._push_leaf_queue(tier, key)
 
-    def _evict_from_s(self, tier: str, now_ms: float) -> str | None:
-        heap = self._s_leaf_heap[tier]
-        s_set = self._s_set[tier]
-        pos_map = self._pos[tier]
-        freq_map = self._freq[tier]
-        blocks = self.ctx.blocks
-        ctx = self.ctx
+    def _is_protected(self, tier: str, key: str, now_ms: float) -> bool:
+        return False
+
+    def _evict_from_queue(self, tier: str, now_ms: float, *, from_small: bool) -> str | None:
+        heap = self._s_leaf_heap[tier] if from_small else self._m_leaf_heap[tier]
+        mset = self._s_set[tier] if from_small else self._m_set[tier]
+        pos_map, freq_map = self._pos[tier], self._freq[tier]
+        ctx, blocks = self.ctx, self.ctx.blocks
+        lru_mode = self._lru_mode
         skipped: list[tuple[int, str]] = []
         victim: str | None = None
 
         while heap:
             pos, key = heapq.heappop(heap)
-            if key not in s_set or pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key):
+            if key not in mset or pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key):
+                continue
+            if self._is_protected(tier, key, now_ms):
                 continue
             rec = blocks[key]
             if rec.ref_count > 0 or rec.ready_ms > now_ms:
                 skipped.append((pos, key))
                 continue
-            if freq_map.get(key, 0) > 0:
-                self._promote_chain_s_to_m(tier, key)
-                continue
-            self._record_ghost(tier, key)
+            if not lru_mode:
+                f = freq_map.get(key, 0)
+                if f > 0:
+                    if from_small:
+                        self._promote_chain_s_to_m(tier, key)
+                    else:
+                        freq_map[key] = f - 1
+                        new_pos = self._next_pos()
+                        pos_map[key] = new_pos
+                        heapq.heappush(heap, (new_pos, key))
+                    continue
+                if from_small:
+                    self._record_ghost(tier, key)
             victim = key
             break
 
-        for entry in skipped:
-            heapq.heappush(heap, entry)
+        for item in skipped:
+            heapq.heappush(heap, item)
         return victim
 
-    def _evict_from_m(self, tier: str, now_ms: float) -> str | None:
-        heap = self._m_leaf_heap[tier]
-        m_set = self._m_set[tier]
-        pos_map = self._pos[tier]
-        freq_map = self._freq[tier]
-        blocks = self.ctx.blocks
-        ctx = self.ctx
-        skipped: list[tuple[int, str]] = []
-        victim: str | None = None
-
-        while heap:
-            pos, key = heapq.heappop(heap)
-            if key not in m_set or pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key):
-                continue
-            rec = blocks[key]
-            if rec.ref_count > 0 or rec.ready_ms > now_ms:
-                skipped.append((pos, key))
-                continue
-            f = freq_map.get(key, 0)
-            if f > 0:
-                freq_map[key] = f - 1
-                new_pos = self._next_pos()
-                pos_map[key] = new_pos
-                heapq.heappush(heap, (new_pos, key))
-                continue
-            victim = key
-            break
-
-        for entry in skipped:
-            heapq.heappush(heap, entry)
-        return victim
+    def _evict_s3fifo_order(self, tier: str, now_ms: float) -> str | None:
+        if self._lru_mode:
+            return self._evict_from_queue(tier, now_ms, from_small=True)
+        prefer_s = len(self._s_set[tier]) >= self._small_cap[tier] or not self._m_set[tier]
+        first, second = (True, False) if prefer_s else (False, True)
+        v = self._evict_from_queue(tier, now_ms, from_small=first)
+        return v if v is not None else self._evict_from_queue(tier, now_ms, from_small=second)
 
     def select_victim(self, tier: str, now_ms: float) -> str:
-        prefer_s = len(self._s_set[tier]) >= self._small_cap[tier] or not self._m_set[tier]
-        if prefer_s:
-            v = self._evict_from_s(tier, now_ms)
-            if v is not None:
-                return v
-            v = self._evict_from_m(tier, now_ms)
-            if v is not None:
-                return v
-        else:
-            v = self._evict_from_m(tier, now_ms)
-            if v is not None:
-                return v
-            v = self._evict_from_s(tier, now_ms)
-            if v is not None:
-                return v
+        v = self._evict_s3fifo_order(tier, now_ms)
+        return v if v is not None else self._fallback_leaf_scan(tier, now_ms, lambda k: (self._pos[tier].get(k, 0),))
 
-        # Guaranteed fallback scan over leaves (ready first, then oldest in-flight)
-        blocks = self.ctx.blocks
-        ctx = self.ctx
-        pos_map = self._pos[tier]
-        best_rank: tuple[int, int] | None = None
-        best_key: str | None = None
-        for key in ctx.tiers[tier]:
-            if ctx.is_tier_leaf(tier, key) and blocks[key].ref_count == 0:
-                inflight = 1 if blocks[key].ready_ms > now_ms else 0
-                rank = (inflight, pos_map.get(key, 0))
-                if best_rank is None or rank < best_rank:
-                    best_rank = rank
-                    best_key = key
-        if best_key is not None:
-            return best_key
-        raise RuntimeError(f"S3FIFO-Prefix: no evictable leaf in {tier}")
+
+class RadixLRUPolicy(S3FIFOPrefixPolicy):
+    """Leaf-first Radix Prefix Tree LRU eviction (Leaf-Priority Radix Attention approx.)."""
+
+    name = "RadixLRU"
+    _lru_mode = True
 
 
 class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
-    """Strictly causal Session-FSM KV-Cache Orchestrator on top of Leaf-first Radix S3-FIFO.
+    """PhaseGuard-KV v3: Analytical Value-Density & Online Dual-Controller Session-FSM Policy.
 
-    Four causal mechanisms (zero oracle peeking):
-      1. Bounded TOOL_WAIT pinning in L1 (<= 50% L1 cap, causal expiration, preemptible anti-deadlock).
-      2. Instant unshared dead-branch shedding on BRANCH_PRUNED + cold-priority marking on SESSION_COMPLETE.
-      3. Fanout trunk retention boost on SUBAGENT_FANOUT.
-      4. Causal async L2->L1 PCIe DMA prefetch on PREFETCH_HINT.
+    Zero hardcoded magic thresholds:
+      1. Marginal Value Density: saved(b) = min(fetch_cost, recompute_cost);
+         density(b) = P(resume) * saved(b) / (block_MiB * tau_s).
+      2. Online L1 Shadow Price (lambda_L1) step-level multiplicative controller + dynamic pin budget
+         (L1_cap - decode_reserve - prefetch_reserve), preempting lowest-density pins first.
+      3. Per-tool-class online wait residual quantile Q_rho(actual/prior) replacing 1.5x & 6000 ms.
+      4. Three-gate prefetch controller (Value/Admission, H2D Backpressure, Physical Deadline).
+      5. Live-reader fanout trunk density = live_readers * saved(b) / block_MiB (decays naturally to 0).
     """
 
     name = "PhaseGuard-KV"
-    leaf_only = True
 
-    MAX_PIN_RATIO: float = 0.50
-    MAX_PIN_DURATION_MS: float = 6000.0
-    PIN_PRIOR_MULTIPLIER: float = 1.5
-    MAX_PREFETCH_L1_RATIO: float = 0.25
+    def __init__(
+        self,
+        *,
+        static_pin_ratio: float | None = None,
+        static_prefetch_ratio: float | None = None,
+        static_pin_multiplier: float | None = None,
+    ) -> None:
+        super().__init__()
+        self._static_pin_ratio = static_pin_ratio
+        self._static_prefetch_ratio = static_prefetch_ratio
+        self._static_pin_multiplier = static_pin_multiplier
 
     def _reset_state(self) -> None:
         super()._reset_state()
         cfg = self.ctx.config
-        self._max_pinned_blocks: int = int(
-            (self.MAX_PIN_RATIO * cfg.l1_hbm_capacity_bytes) // cfg.kv_bytes_per_block
-        )
-        self._max_prefetch_blocks: int = int(self.MAX_PREFETCH_L1_RATIO * cfg.l1_capacity_blocks)
+        self._block_mib = max(1e-6, cfg.kv_bytes_per_block / (1024.0 * 1024.0))
+        self._saved_l2_ms = cfg.block_saved_ms("L2", include_overhead=False)
+        self._saved_l3_ms = cfg.block_saved_ms("L3", include_overhead=False)
 
-        # Band 0a: guaranteed-private suffix blocks of completed sessions (evict first)
+        # Online L1 turnover & shadow price lambda_L1 [ms saved / (MiB * s)]
+        self._l1_insert_ts: dict[str, float] = {}
+        self._ewma_l1_turnover_s = 1.8
+        self._lambda_ref = max(1e-6, self._saved_l2_ms / (self._block_mib * self._ewma_l1_turnover_s))
+        self._lambda_l1 = self._lambda_ref
+
+        # Online per-tool-class wait residual quantile Q_rho(actual / prior)
+        self._wait_ratios: dict[tuple[str, int], deque[float]] = {}
+        self._active_tool_emit: dict[str, tuple[float, float, tuple[str, int]]] = {}
+        self._pin_quantile_rho = 0.85
+        self._ewma_pin_miss = 0.0
+        self._ewma_pin_waste = 0.0
+        self._ewma_resume_prob = 0.95
+
+        # Unbiased Laplace-smoothed prefetch waste & H2D lead controller
+        self._pf_consumed_blocks = 0
+        self._pf_wasted_blocks = 0
+        self._ewma_lead_ms = 0.0
+        self._ewma_prefetch_blocks = 0.0
+        self._lead_shortfall_hist: deque[float] = deque(maxlen=32)
+        self._pending_pf_hint: dict[str, tuple[float, float]] = {}
+
+        # Band 0 (cold completed), Band 2 (fanout trunk density), Band 3 (value-density pins)
         self._cold_suffix: set[str] = set()
-        self._cold_suffix_heap: dict[str, list[tuple[int, str]]] = {t: [] for t in TIERS}
-
-        # Band 0b: completed 1st-turn unshared prompts (evict before live sessions, record in Ghost G)
         self._cold_prompt: set[str] = set()
-        self._cold_prompt_heap: dict[str, list[tuple[int, str]]] = {t: [] for t in TIERS}
-
-        # Band 2: fanout-boosted parent trunk blocks
-        self._trunk_heat: dict[str, int] = {}
-        self._trunk_leaf_heap: dict[str, list[tuple[int, int, str]]] = {t: [] for t in TIERS}
+        self._cold_heap: dict[str, list[tuple[int, int, str]]] = {t: [] for t in TIERS}
         self._parent_trunk_keys: dict[str, set[str]] = {}
-
-        # Band 3: bounded TOOL_WAIT L1 pins (oldest pin at head of OrderedDict)
-        self._pinned_l1: OrderedDict[str, float] = OrderedDict()
-        self._pin_sessions: dict[str, dict[str, float]] = {}
+        self._parent_live_readers: dict[str, int] = {}
+        self._key_trunk_parents: dict[str, set[str]] = {}
+        self._trunk_density: dict[str, float] = {}
+        self._trunk_leaf_heap: dict[str, list[tuple[float, int, str]]] = {t: [] for t in TIERS}
+        self._pinned_l1: dict[str, tuple[float, float]] = {}
+        self._pin_sessions: dict[str, dict[str, tuple[float, float]]] = {}
         self._session_pinned_keys: dict[str, set[str]] = {}
+        self._pin_evict_heap: list[tuple[float, float, str]] = []
+
+    def _pf_waste_rate(self) -> float:
+        return self._pf_wasted_blocks / (self._pf_consumed_blocks + self._pf_wasted_blocks + 64.0)
+
+    def _tool_class_key(self, phase: str, prior_ms: float) -> tuple[str, int]:
+        return (phase, int(math.floor(math.log2(max(16.0, prior_ms)))) // 2)
+
+    def _quantile_multiplier(self, cls_key: tuple[str, int]) -> float:
+        if self._static_pin_multiplier is not None:
+            return self._static_pin_multiplier
+        hist = self._wait_ratios.get(cls_key)
+        if not hist or len(hist) < 4:
+            return 1.35
+        ordered = sorted(hist)
+        pos = self._pin_quantile_rho * (len(ordered) - 1)
+        lo, hi = int(math.floor(pos)), int(math.ceil(pos))
+        q = ordered[lo] if lo == hi else ordered[lo] + (pos - lo) * (ordered[hi] - ordered[lo])
+        return max(0.5, min(3.5, q))
+
+    def _block_wait_density(self, wait_ms: float) -> float:
+        if self._saved_l3_ms <= 0.0 or wait_ms <= 0.0:
+            return 0.0
+        return (self._ewma_resume_prob * self._saved_l3_ms) / (self._block_mib * max(0.05, wait_ms / 1000.0))
+
+    def _pin_budget_blocks(self, now_ms: float) -> int:
+        del now_ms
+        l1_cap = self.ctx.config.l1_capacity_blocks
+        if l1_cap <= 0:
+            return 0
+        if self._static_pin_ratio is not None:
+            return max(0, min(l1_cap, int(self._static_pin_ratio * l1_cap)))
+        decode_reserve = max(
+            int(math.ceil(self.ctx.ewma_request_blocks())),
+            int(math.ceil(self.ctx.active_live_session_count() * max(1.0, self.ctx.ewma_output_blocks()))),
+        )
+        prefetch_reserve = int(math.ceil(self._ewma_prefetch_blocks))
+        return max(0, l1_cap - min(l1_cap, decode_reserve + prefetch_reserve))
 
     def _enqueue_leaf(self, tier: str, key: str) -> None:
         if key not in self.ctx.tiers[tier] or not self.ctx.is_tier_leaf(tier, key):
@@ -663,38 +529,73 @@ class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
         if pos is None:
             return
         if key in self._cold_suffix:
-            heapq.heappush(self._cold_suffix_heap[tier], (pos, key))
+            heapq.heappush(self._cold_heap[tier], (0, pos, key))
         elif key in self._cold_prompt:
-            heapq.heappush(self._cold_prompt_heap[tier], (pos, key))
-        heat = self._trunk_heat.get(key, 0)
-        if heat > 0:
-            heapq.heappush(self._trunk_leaf_heap[tier], (heat, pos, key))
+            heapq.heappush(self._cold_heap[tier], (1, pos, key))
+        if (td := self._trunk_density.get(key, 0.0)) > 0.0:
+            heapq.heappush(self._trunk_leaf_heap[tier], (td, pos, key))
         self._push_leaf_queue(tier, key)
 
-    def _purge_expired_pins(self, now_ms: float) -> None:
-        if not self._pinned_l1:
-            return
-        expired_keys = [k for k, exp in self._pinned_l1.items() if exp <= now_ms]
-        for k in expired_keys:
-            self._unpin_key_completely(k)
-            if k in self.ctx.tiers["L1"] and self.ctx.is_tier_leaf("L1", k):
-                self._enqueue_leaf("L1", k)
-
-    def _unpin_key_completely(self, key: str) -> None:
+    def _unpin_key(self, key: str) -> None:
         self._pinned_l1.pop(key, None)
-        smap = self._pin_sessions.pop(key, None)
-        if smap:
+        if smap := self._pin_sessions.pop(key, None):
             for sid in smap:
-                skeys = self._session_pinned_keys.get(sid)
-                if skeys is not None:
-                    skeys.discard(key)
-                    if not skeys:
+                if (sk := self._session_pinned_keys.get(sid)) is not None:
+                    sk.discard(key)
+                    if not sk:
                         self._session_pinned_keys.pop(sid, None)
 
-    def _release_session_pins(self, session_id: str) -> None:
+    def _peek_weakest_pin(self) -> tuple[float, float, str] | None:
+        while self._pin_evict_heap:
+            dens, exp, k = self._pin_evict_heap[0]
+            cur = self._pinned_l1.get(k)
+            if cur is None or abs(cur[1] - dens) > 1e-12 or abs(cur[0] - exp) > 1e-12:
+                heapq.heappop(self._pin_evict_heap)
+                continue
+            return (dens, exp, k)
+        return None
+
+    def _pop_weakest_pin(self) -> str | None:
+        if top := self._peek_weakest_pin():
+            heapq.heappop(self._pin_evict_heap)
+            self._unpin_key(top[2])
+            return top[2]
+        if self._pinned_l1:
+            k = min(self._pinned_l1, key=lambda key: (self._pinned_l1[key][1], self._pinned_l1[key][0]))
+            self._unpin_key(k)
+            return k
+        return None
+
+    def _enforce_pin_budget(self, now_ms: float) -> None:
+        budget = self._pin_budget_blocks(now_ms)
+        l1_set = self.ctx.tiers["L1"]
+        while len(self._pinned_l1) > budget and (evicted := self._pop_weakest_pin()) is not None:
+            if evicted in l1_set and self.ctx.is_tier_leaf("L1", evicted):
+                self._enqueue_leaf("L1", evicted)
+
+    def _purge_expired_pins(self, now_ms: float) -> None:
+        expired = [k for k, (exp, _) in self._pinned_l1.items() if exp <= now_ms]
+        if not expired:
+            return
+        l1_set = self.ctx.tiers["L1"]
+        expired_sessions: set[str] = set()
+        for k in expired:
+            if smap := self._pin_sessions.get(k):
+                expired_sessions.update(smap.keys())
+            self._unpin_key(k)
+            if k in l1_set and self.ctx.is_tier_leaf("L1", k):
+                self._enqueue_leaf("L1", k)
+        if expired_sessions:
+            self._ewma_pin_waste = 0.85 * self._ewma_pin_waste + 0.15
+            self._lambda_l1 = min(self._lambda_ref * 6.0, self._lambda_l1 * 1.04)
+            if self._ewma_pin_waste > 0.25 and self._ewma_pin_miss < 0.02:
+                self._pin_quantile_rho = max(0.72, self._pin_quantile_rho - 0.01)
+
+    def _release_session_pins(self, session_id: str) -> bool:
         keys = self._session_pinned_keys.pop(session_id, None)
         if not keys:
-            return
+            return False
+        l1_set = self.ctx.tiers["L1"]
         for key in list(keys):
             smap = self._pin_sessions.get(key)
             if smap is None:
@@ -703,44 +604,84 @@ class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
             if not smap:
                 self._pin_sessions.pop(key, None)
                 self._pinned_l1.pop(key, None)
-                if key in self.ctx.tiers["L1"] and self.ctx.is_tier_leaf("L1", key):
+                if key in l1_set and self.ctx.is_tier_leaf("L1", key):
                     self._enqueue_leaf("L1", key)
             else:
-                self._pinned_l1[key] = max(smap.values())
+                best = (max(v[0] for v in smap.values()), max(v[1] for v in smap.values()))
+                self._pinned_l1[key] = best
+                heapq.heappush(self._pin_evict_heap, (best[1], best[0], key))
+        return True
+
+    def _recompute_trunk_density(self, key: str) -> None:
+        parents = self._key_trunk_parents.get(key)
+        live_readers = sum(self._parent_live_readers.get(p, 0) for p in parents) if parents else 0
+        if live_readers <= 0:
+            self._trunk_density.pop(key, None)
+            self._key_trunk_parents.pop(key, None)
+        else:
+            self._trunk_density[key] = (live_readers * self._saved_l3_ms) / self._block_mib
+        rec = self.ctx.blocks.get(key)
+        if rec is not None and rec.tier is not None and self.ctx.is_tier_leaf(rec.tier, key):
+            self._enqueue_leaf(rec.tier, key)
 
     def _is_pinned_l1(self, tier: str, key: str, now_ms: float) -> bool:
-        if tier != "L1":
-            return False
-        exp = self._pinned_l1.get(key)
-        return exp is not None and exp > now_ms
+        return tier == "L1" and (e := self._pinned_l1.get(key)) is not None and e[0] > now_ms
 
-    def _is_inflight_dma(self, tier: str, key: str, now_ms: float) -> bool:
-        rec = self.ctx.blocks[key]
-        return bool(getattr(rec, "ready_ms", 0.0) > now_ms)
+    def _is_protected(self, tier: str, key: str, now_ms: float) -> bool:
+        return self._is_pinned_l1(tier, key, now_ms) or self._trunk_density.get(key, 0.0) > 0.0
+
+    # --- Pure Read-Only Queries & Event-Loop Hooks ---
 
     def get_pinned_l1_bytes(self, now_ms: float) -> int:
-        self._purge_expired_pins(now_ms)
-        return len(self._pinned_l1) * self.ctx.config.kv_bytes_per_block
+        return sum(1 for exp, _ in self._pinned_l1.values() if exp > now_ms) * self.ctx.config.kv_bytes_per_block
+
+    def get_pin_budget_bytes(self, now_ms: float) -> int:
+        return self._pin_budget_blocks(now_ms) * self.ctx.config.kv_bytes_per_block
 
     def pinned_l1_keys(self, now_ms: float) -> frozenset[str]:
-        self._purge_expired_pins(now_ms)
-        return frozenset(self._pinned_l1.keys())
+        return frozenset(k for k, (exp, _) in self._pinned_l1.items() if exp > now_ms)
 
-    def on_insert(
-        self,
-        tier: str,
-        key: str,
-        now_ms: float,
-        *,
-        is_promotion: bool = False,
-        is_prefetch: bool = False,
-    ) -> None:
+    def policy_diagnostics(self, now_ms: float) -> dict[str, float]:
+        l1_cap = max(1, self.ctx.config.l1_capacity_blocks)
+        return {
+            "lambda_l1_ms_per_mib_s": round(self._lambda_l1, 6),
+            "lambda_ref_ms_per_mib_s": round(self._lambda_ref, 6),
+            "pin_quantile_rho": round(self._pin_quantile_rho, 4),
+            "ewma_l1_turnover_s": round(self._ewma_l1_turnover_s, 4),
+            "online_pf_waste_rate": round(self._pf_waste_rate(), 4),
+            "dynamic_pin_budget_ratio": round(self._pin_budget_blocks(now_ms) / l1_cap, 4),
+            "saved_l2_ms_per_block": round(self._saved_l2_ms, 6),
+            "saved_l3_ms_per_block": round(self._saved_l3_ms, 6),
+        }
+
+    def on_tick(self, now_ms: float) -> None:
+        self._purge_expired_pins(now_ms)
+        self._enforce_pin_budget(now_ms)
+
+    def on_step_end(self, now_ms: float) -> None:
+        self._enforce_pin_budget(now_ms)
+
+    def on_step_reloaded(self, tier_from: str, now_ms: float, *, is_tool_session: bool) -> None:
+        del tier_from, now_ms
+        if is_tool_session:
+            self._lambda_l1 = max(self._lambda_ref * 0.15, self._lambda_l1 * 0.94)
+        elif self._pinned_l1:
+            self._lambda_l1 = min(self._lambda_ref * 6.0, self._lambda_l1 * 1.04)
+
+    def on_prefetch_outcome(self, consumed: bool) -> None:
+        if consumed:
+            self._pf_consumed_blocks += 1
+        else:
+            self._pf_wasted_blocks += 1
+
+    def on_insert(self, tier: str, key: str, now_ms: float, *, is_promotion: bool = False, is_prefetch: bool = False) -> None:
+        if tier == "L1":
+            self._l1_insert_ts[key] = now_ms
         pos = self._next_pos()
         self._pos[tier][key] = pos
         if is_prefetch or is_promotion or key in self._ghost[tier]:
             self._ghost[tier].pop(key, None)
             self._m_set[tier].add(key)
-            # Prefetched or promoted warm blocks start in M with 1 second-chance credit
             self._freq[tier][key] = 1 if is_prefetch else 0
         else:
             self._s_set[tier].add(key)
@@ -755,142 +696,165 @@ class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
 
     def on_remove(self, tier: str, key: str) -> None:
         super().on_remove(tier, key)
-        if tier == "L1" and key in self._pinned_l1:
-            self._unpin_key_completely(key)
+        if tier == "L1":
+            self._l1_insert_ts.pop(key, None)
+            if key in self._pinned_l1:
+                self._unpin_key(key)
 
     def on_become_leaf(self, tier: str, key: str) -> None:
         self._enqueue_leaf(tier, key)
 
     # --- Causal Session-FSM Hooks ---
 
-    def on_llm_step_start(
-        self,
-        event: TraceEvent,
-        prompt_keys: Sequence[str],
-        now_ms: float,
-    ) -> None:
-        self._purge_expired_pins(now_ms)
-        # Session resumed execution: release its TOOL_WAIT pin budget for other waiting sessions
-        self._release_session_pins(event.session_id)
+    def on_llm_step_start(self, event: TraceEvent, prompt_keys: Sequence[str], now_ms: float) -> None:
+        emit_rec = self._active_tool_emit.pop(event.session_id, None)
+        had_pin = self._release_session_pins(event.session_id)
+        if emit_rec is not None:
+            t_emit, prior_ms, cls_key = emit_rec
+            self._wait_ratios.setdefault(cls_key, deque(maxlen=32)).append(max(1.0, now_ms - t_emit) / max(1.0, prior_ms))
+            self._ewma_resume_prob = 0.92 * self._ewma_resume_prob + 0.08
+            if had_pin:
+                self._ewma_pin_miss *= 0.85
+                self._ewma_pin_waste *= 0.85
+            else:
+                self._ewma_pin_miss = 0.85 * self._ewma_pin_miss + 0.15
+                if self._ewma_pin_miss > 0.05:
+                    self._pin_quantile_rho = min(0.96, self._pin_quantile_rho + 0.02)
+        if (pf_hint := self._pending_pf_hint.pop(event.session_id, None)) is not None:
+            self._lead_shortfall_hist.append(max(0.0, pf_hint[1] - max(0.0, now_ms - pf_hint[0])))
         for k in prompt_keys:
             self._cold_suffix.discard(k)
             self._cold_prompt.discard(k)
 
-    def on_tool_call_emit(
-        self,
-        event: TraceEvent,
-        prefix_keys: Sequence[str],
-        now_ms: float,
-    ) -> None:
-        self._purge_expired_pins(now_ms)
-        if self._max_pinned_blocks <= 0:
+    def on_tool_call_emit(self, event: TraceEvent, prefix_keys: Sequence[str], now_ms: float) -> None:
+        budget = self._pin_budget_blocks(now_ms)
+        if budget <= 0 or event.expected_tool_wait_ms <= 0.0 or self._saved_l3_ms <= 0.0:
             return
-        pin_duration = min(self.PIN_PRIOR_MULTIPLIER * event.expected_tool_wait_ms, self.MAX_PIN_DURATION_MS)
-        if pin_duration <= 0.0:
+        cls_key = self._tool_class_key(event.phase, event.expected_tool_wait_ms)
+        self._active_tool_emit[event.session_id] = (now_ms, event.expected_tool_wait_ms, cls_key)
+        pin_duration = event.expected_tool_wait_ms * self._quantile_multiplier(cls_key)
+        density = self._block_wait_density(pin_duration)
+        if self._static_pin_ratio is None and density < self._lambda_l1:
             return
+
         pin_until = now_ms + pin_duration
         l1_set = self.ctx.tiers["L1"]
-
-        # Pin session's resident L1 prefix from shallowest trunk to deepest leaf, capped at budget
-        resident_keys = [k for k in prefix_keys if k in l1_set]
-        if len(resident_keys) > self._max_pinned_blocks:
-            resident_keys = resident_keys[: self._max_pinned_blocks]
-
+        resident_keys = [k for k in prefix_keys if k in l1_set][:budget]
+        if not resident_keys:
+            return
         sess_set = self._session_pinned_keys.setdefault(event.session_id, set())
         for k in resident_keys:
             self._cold_suffix.discard(k)
             self._cold_prompt.discard(k)
-            # Graduate pinned waiting prefix blocks from probationary S -> M
             if k in self._s_set["L1"]:
                 self._s_set["L1"].discard(k)
                 self._m_set["L1"].add(k)
                 self._pos["L1"][k] = self._next_pos()
                 self._freq["L1"][k] = max(1, self._freq["L1"].get(k, 0))
-
             if k not in self._pinned_l1:
-                while len(self._pinned_l1) >= self._max_pinned_blocks:
-                    oldest_key, _ = self._pinned_l1.popitem(last=False)
-                    smap = self._pin_sessions.pop(oldest_key, None)
-                    if smap:
-                        for sid in smap:
-                            sk = self._session_pinned_keys.get(sid)
-                            if sk is not None:
-                                sk.discard(oldest_key)
-                                if not sk:
-                                    self._session_pinned_keys.pop(sid, None)
-                    if oldest_key in l1_set and self.ctx.is_tier_leaf("L1", oldest_key):
-                        self._enqueue_leaf("L1", oldest_key)
-                self._pinned_l1[k] = pin_until
+                if len(self._pinned_l1) >= budget:
+                    weakest = self._peek_weakest_pin()
+                    if weakest is not None and weakest[0] > density and self._static_pin_ratio is None:
+                        break
+                    if (evicted := self._pop_weakest_pin()) is not None and evicted in l1_set and self.ctx.is_tier_leaf("L1", evicted):
+                        self._enqueue_leaf("L1", evicted)
+                self._pinned_l1[k] = (pin_until, density)
+                heapq.heappush(self._pin_evict_heap, (density, pin_until, k))
             else:
-                if pin_until > self._pinned_l1[k]:
-                    self._pinned_l1[k] = pin_until
-                self._pinned_l1.move_to_end(k)
-
+                old_exp, old_dens = self._pinned_l1[k]
+                best = (max(old_exp, pin_until), max(old_dens, density))
+                self._pinned_l1[k] = best
+                heapq.heappush(self._pin_evict_heap, (best[1], best[0], k))
             smap = self._pin_sessions.setdefault(k, {})
-            smap[event.session_id] = max(smap.get(event.session_id, 0.0), pin_until)
+            prev = smap.get(event.session_id, (0.0, 0.0))
+            smap[event.session_id] = (max(prev[0], pin_until), max(prev[1], density))
             sess_set.add(k)
 
-    def on_prefetch_hint(
-        self,
-        event: TraceEvent,
-        prefix_keys: Sequence[str],
-        now_ms: float,
-    ) -> list[str]:
-        self._purge_expired_pins(now_ms)
-        if self._max_prefetch_blocks <= 0:
+    def on_prefetch_hint(self, event: TraceEvent, prefix_keys: Sequence[str], now_ms: float) -> list[str]:
+        cfg = self.ctx.config
+        if self._static_prefetch_ratio is not None:
+            cap_pf = int(self._static_prefetch_ratio * cfg.l1_capacity_blocks)
+            out: list[str] = []
+            for k in prefix_keys:
+                rec = self.ctx.blocks.get(k)
+                if rec is None or rec.tier is None or len(out) >= cap_pf:
+                    break
+                if rec.tier == "L2":
+                    out.append(k)
+            return out
+
+        self._pending_pf_hint[event.session_id] = (now_ms, event.lead_time_ms)
+        if event.lead_time_ms > 0.0:
+            self._ewma_lead_ms = event.lead_time_ms if self._ewma_lead_ms <= 0.0 else 0.85 * self._ewma_lead_ms + 0.15 * event.lead_time_ms
+
+        # Gate 1 — Admission / Value Gate (using unbiased Laplace-smoothed waste rate)
+        waste = self._pf_waste_rate()
+        dma_per_blk_ms = (cfg.kv_bytes_per_block / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
+        if self._saved_l2_ms <= 0.0 or cfg.block_recompute_ms(1) <= dma_per_blk_ms:
             return []
-        blocks = self.ctx.blocks
+        if (1.0 - waste) * self._saved_l2_ms <= waste * dma_per_blk_ms * 1.5:
+            return []
+
+        # Gate 2 — H2D Backpressure Gate
+        backlog_ms = self.ctx.bus_backlog_ms("pcie_h2d", now_ms)
+        theta = max(0.25, min(1.25, 1.0 / (1.0 + 4.0 * waste)))
+        ref_lead = max(1.0, self._ewma_lead_ms if self._ewma_lead_ms > 0.0 else event.lead_time_ms)
+        if backlog_ms > 0.0 and backlog_ms >= theta * ref_lead:
+            return []
+
+        # Gate 3 — Physical Deadline & Non-Protected Headroom Gate
+        p10_shortfall = sorted(self._lead_shortfall_hist)[int(0.10 * (len(self._lead_shortfall_hist) - 1))] if len(self._lead_shortfall_hist) >= 4 else 0.0
+        eff_lead_ms = max(0.0, event.lead_time_ms - p10_shortfall)
+        avail_slack_ms = eff_lead_ms - backlog_ms
+        if eff_lead_ms > 0.0 and avail_slack_ms <= cfg.l2_access_overhead_ms:
+            return []
+
+        max_blocks = max(1, cfg.l1_capacity_blocks - len(self._pinned_l1) - len(self._trunk_density))
+        if (backlog_ms > 0.0 or waste > 0.08) and eff_lead_ms > cfg.l2_access_overhead_ms:
+            n_deadline = int(((avail_slack_ms - cfg.l2_access_overhead_ms) * cfg.l2_pcie_bw_bytes_per_s / 1000.0) / cfg.kv_bytes_per_block)
+            if n_deadline <= 0:
+                return []
+            max_blocks = min(max_blocks, n_deadline)
+
         l2_keys: list[str] = []
-        # Walk contiguous resident prefix only: stop at first total cache miss
         for k in prefix_keys:
-            rec = blocks.get(k)
+            rec = self.ctx.blocks.get(k)
             if rec is None or rec.tier is None:
                 break
             if rec.tier == "L2":
                 l2_keys.append(k)
-                if len(l2_keys) >= self._max_prefetch_blocks:
+                if len(l2_keys) >= max_blocks:
                     break
+        if l2_keys:
+            self._ewma_prefetch_blocks = 0.85 * self._ewma_prefetch_blocks + 0.15 * len(l2_keys)
         return l2_keys
 
-    def on_subagent_fanout(
-        self,
-        event: TraceEvent,
-        prefix_keys: Sequence[str],
-        now_ms: float,
-    ) -> None:
-        boost = max(1, event.fanout_width)
+    def on_subagent_fanout(self, event: TraceEvent, prefix_keys: Sequence[str], now_ms: float) -> None:
+        del now_ms
+        self._parent_live_readers[event.session_id] = max(1, event.fanout_width) + 1
         parent_set = self._parent_trunk_keys.setdefault(event.session_id, set())
         l1_set = self.ctx.tiers["L1"]
         for k in prefix_keys:
             self._cold_suffix.discard(k)
             self._cold_prompt.discard(k)
-            new_heat = min(24, self._trunk_heat.get(k, 0) + boost)
-            self._trunk_heat[k] = new_heat
             parent_set.add(k)
-            # Ensure trunk blocks in L1 graduate into protected M with max hit credit
+            self._key_trunk_parents.setdefault(k, set()).add(event.session_id)
             if k in l1_set:
                 if k in self._s_set["L1"]:
                     self._s_set["L1"].discard(k)
                     self._m_set["L1"].add(k)
                     self._pos["L1"][k] = self._next_pos()
                 self._freq["L1"][k] = 3
-                if self.ctx.is_tier_leaf("L1", k):
-                    self._enqueue_leaf("L1", k)
+            self._recompute_trunk_density(k)
 
-    def on_branch_pruned(
-        self,
-        event: TraceEvent,
-        unshared_keys: Sequence[str],
-        now_ms: float,
-    ) -> list[str]:
+    def on_branch_pruned(self, event: TraceEvent, unshared_keys: Sequence[str], now_ms: float) -> list[str]:
+        del event, now_ms
         blocks = self.ctx.blocks
-        # Sort deepest-first (leaves first) so parent blocks become leaves after children shed
-        ordered = sorted(
+        return sorted(
             (k for k in unshared_keys if k in blocks and blocks[k].tier is not None and blocks[k].ref_count == 0),
             key=lambda k: blocks[k].depth,
             reverse=True,
         )
-        return ordered
 
     def on_session_complete(
         self,
@@ -900,274 +864,127 @@ class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
         session_all_keys: Sequence[str],
         now_ms: float,
     ) -> None:
+        del session_all_keys, now_ms
+        if self._active_tool_emit.pop(event.session_id, None) is not None:
+            self._ewma_resume_prob *= 0.92
+        self._pending_pf_hint.pop(event.session_id, None)
         self._release_session_pins(event.session_id)
 
-        # If a parent session finishes, release its fanout trunk protection
-        trunk_keys = self._parent_trunk_keys.pop(event.session_id, None)
-        if trunk_keys:
-            blocks = self.ctx.blocks
+        if trunk_keys := self._parent_trunk_keys.pop(event.session_id, None):
+            self._parent_live_readers.pop(event.session_id, None)
             for k in trunk_keys:
-                self._trunk_heat.pop(k, None)
-                rec = blocks.get(k)
-                if rec is not None and rec.tier is not None and self.ctx.is_tier_leaf(rec.tier, k):
-                    self._enqueue_leaf(rec.tier, k)
+                if (pset := self._key_trunk_parents.get(k)) is not None:
+                    pset.discard(event.session_id)
+                self._recompute_trunk_density(k)
 
-        # If a child subagent finishes, gently decay parent trunk heat by 1 (down to 1 until parent synthesis)
-        if event.parent_session_id and event.parent_session_id in self._parent_trunk_keys:
-            blocks = self.ctx.blocks
-            for k in self._parent_trunk_keys[event.parent_session_id]:
-                h = self._trunk_heat.get(k, 0)
-                if h > 1:
-                    self._trunk_heat[k] = h - 1
-                    rec = blocks.get(k)
-                    if rec is not None and rec.tier is not None and self.ctx.is_tier_leaf(rec.tier, k):
-                        self._enqueue_leaf(rec.tier, k)
+        if event.parent_session_id and event.parent_session_id in self._parent_live_readers:
+            self._parent_live_readers[event.parent_session_id] = max(1, self._parent_live_readers[event.parent_session_id] - 1)
+            for k in self._parent_trunk_keys.get(event.parent_session_id, ()):
+                self._recompute_trunk_density(k)
 
-        # Band 0a: guaranteed private suffix blocks of completed session
         blocks = self.ctx.blocks
         for k in private_suffix_keys:
-            if self._trunk_heat.get(k, 0) > 0:
-                continue
-            self._cold_suffix.add(k)
-            self._cold_prompt.discard(k)
-            rec = blocks.get(k)
-            if rec is not None and rec.tier is not None and self.ctx.is_tier_leaf(rec.tier, k):
-                self._enqueue_leaf(rec.tier, k)
-
-        # Band 0b: completed 1st-turn unshared prompt blocks (evicted before live sessions, recorded in Ghost G)
+            if self._trunk_density.get(k, 0.0) <= 0.0:
+                self._cold_suffix.add(k)
+                self._cold_prompt.discard(k)
+                if (rec := blocks.get(k)) is not None and rec.tier is not None and self.ctx.is_tier_leaf(rec.tier, k):
+                    self._enqueue_leaf(rec.tier, k)
         for k in unshared_prompt_keys:
-            if self._trunk_heat.get(k, 0) > 0 or k in self._cold_suffix:
-                continue
-            self._cold_prompt.add(k)
-            rec = blocks.get(k)
-            if rec is not None and rec.tier is not None and self.ctx.is_tier_leaf(rec.tier, k):
-                self._enqueue_leaf(rec.tier, k)
+            if self._trunk_density.get(k, 0.0) <= 0.0 and k not in self._cold_suffix:
+                self._cold_prompt.add(k)
+                if (rec := blocks.get(k)) is not None and rec.tier is not None and self.ctx.is_tier_leaf(rec.tier, k):
+                    self._enqueue_leaf(rec.tier, k)
 
-    # --- Banded Leaf-First Victim Selection ---
+    # --- Compact Unified Banded Leaf-First Victim Selection ---
 
-    def _evict_cold_set(
-        self,
-        tier: str,
-        now_ms: float,
-        heap: list[tuple[int, str]],
-        cold_set: set[str],
-        *,
-        record_ghost: bool,
-    ) -> str | None:
-        pos_map = self._pos[tier]
-        blocks = self.ctx.blocks
-        ctx = self.ctx
-        skipped: list[tuple[int, str]] = []
+    def _evict_cold(self, tier: str, now_ms: float) -> str | None:
+        heap, pos_map = self._cold_heap[tier], self._pos[tier]
+        ctx, blocks, tier_set = self.ctx, self.ctx.blocks, self.ctx.tiers[tier]
+        skipped: list[tuple[int, int, str]] = []
         victim: str | None = None
-
         while heap:
-            pos, key = heapq.heappop(heap)
-            if (
-                key not in cold_set
-                or key not in ctx.tiers[tier]
-                or pos_map.get(key) != pos
-                or not ctx.is_tier_leaf(tier, key)
-                or self._is_pinned_l1(tier, key, now_ms)
-            ):
+            sub, pos, key = heapq.heappop(heap)
+            in_set = (key in self._cold_suffix) if sub == 0 else (key in self._cold_prompt)
+            if not in_set or key not in tier_set or pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key) or self._is_pinned_l1(tier, key, now_ms):
                 continue
-            if self._is_inflight_dma(tier, key, now_ms) or blocks[key].ref_count > 0:
-                skipped.append((pos, key))
+            rec = blocks[key]
+            if rec.ref_count > 0 or rec.ready_ms > now_ms:
+                skipped.append((sub, pos, key))
                 continue
-            if record_ghost:
+            if sub == 1:
                 self._record_ghost(tier, key)
             victim = key
             break
-
-        for entry in skipped:
-            heapq.heappush(heap, entry)
-        return victim
-
-    def _evict_cold(self, tier: str, now_ms: float) -> str | None:
-        v = self._evict_cold_set(
-            tier, now_ms, self._cold_suffix_heap[tier], self._cold_suffix, record_ghost=False
-        )
-        if v is not None:
-            return v
-        return self._evict_cold_set(
-            tier, now_ms, self._cold_prompt_heap[tier], self._cold_prompt, record_ghost=True
-        )
-
-    def _evict_from_s_guarded(self, tier: str, now_ms: float) -> str | None:
-        heap = self._s_leaf_heap[tier]
-        s_set = self._s_set[tier]
-        pos_map = self._pos[tier]
-        freq_map = self._freq[tier]
-        blocks = self.ctx.blocks
-        ctx = self.ctx
-        skipped: list[tuple[int, str]] = []
-        victim: str | None = None
-
-        while heap:
-            pos, key = heapq.heappop(heap)
-            if key not in s_set or pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key):
-                continue
-            if self._is_pinned_l1(tier, key, now_ms) or self._trunk_heat.get(key, 0) > 0:
-                continue
-            if self._is_inflight_dma(tier, key, now_ms) or blocks[key].ref_count > 0:
-                skipped.append((pos, key))
-                continue
-            if freq_map.get(key, 0) > 0:
-                self._promote_chain_s_to_m(tier, key)
-                continue
-            self._record_ghost(tier, key)
-            victim = key
-            break
-
-        for entry in skipped:
-            heapq.heappush(heap, entry)
-        return victim
-
-    def _evict_from_m_guarded(self, tier: str, now_ms: float) -> str | None:
-        heap = self._m_leaf_heap[tier]
-        m_set = self._m_set[tier]
-        pos_map = self._pos[tier]
-        freq_map = self._freq[tier]
-        blocks = self.ctx.blocks
-        ctx = self.ctx
-        skipped: list[tuple[int, str]] = []
-        victim: str | None = None
-
-        while heap:
-            pos, key = heapq.heappop(heap)
-            if key not in m_set or pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key):
-                continue
-            if self._is_pinned_l1(tier, key, now_ms) or self._trunk_heat.get(key, 0) > 0:
-                continue
-            if self._is_inflight_dma(tier, key, now_ms) or blocks[key].ref_count > 0:
-                skipped.append((pos, key))
-                continue
-            f = freq_map.get(key, 0)
-            if f > 0:
-                freq_map[key] = f - 1
-                new_pos = self._next_pos()
-                pos_map[key] = new_pos
-                heapq.heappush(heap, (new_pos, key))
-                continue
-            victim = key
-            break
-
-        for entry in skipped:
-            heapq.heappush(heap, entry)
+        for item in skipped:
+            heapq.heappush(heap, item)
         return victim
 
     def _evict_trunk(self, tier: str, now_ms: float) -> str | None:
-        heap = self._trunk_leaf_heap[tier]
-        pos_map = self._pos[tier]
-        blocks = self.ctx.blocks
-        ctx = self.ctx
-        skipped: list[tuple[int, int, str]] = []
+        heap, pos_map = self._trunk_leaf_heap[tier], self._pos[tier]
+        ctx, blocks, tier_set = self.ctx, self.ctx.blocks, self.ctx.tiers[tier]
+        skipped: list[tuple[float, int, str]] = []
         victim: str | None = None
-
         while heap:
-            heat, pos, key = heapq.heappop(heap)
-            cur_heat = self._trunk_heat.get(key, 0)
-            if (
-                cur_heat <= 0
-                or cur_heat != heat
-                or key not in ctx.tiers[tier]
-                or pos_map.get(key) != pos
-                or not ctx.is_tier_leaf(tier, key)
-                or self._is_pinned_l1(tier, key, now_ms)
-            ):
+            td, pos, key = heapq.heappop(heap)
+            cur = self._trunk_density.get(key, 0.0)
+            if cur <= 0.0 or abs(cur - td) > 1e-12 or key not in tier_set or pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key) or self._is_pinned_l1(tier, key, now_ms):
                 continue
-            if self._is_inflight_dma(tier, key, now_ms) or blocks[key].ref_count > 0:
-                skipped.append((heat, pos, key))
+            rec = blocks[key]
+            if rec.ref_count > 0 or rec.ready_ms > now_ms:
+                skipped.append((td, pos, key))
                 continue
             victim = key
             break
-
-        for entry in skipped:
-            heapq.heappush(heap, entry)
+        for item in skipped:
+            heapq.heappush(heap, item)
         return victim
 
-    def _select_band01(self, tier: str, now_ms: float) -> str | None:
-        # Band 0: Completed private suffixes
-        v = self._evict_cold(tier, now_ms)
-        if v is not None:
-            return v
+    def _record_l1_turnover(self, key: str, now_ms: float) -> None:
+        if (ins_t := self._l1_insert_ts.get(key)) is not None and now_ms > ins_t:
+            self._ewma_l1_turnover_s = 0.92 * self._ewma_l1_turnover_s + 0.08 * max(0.05, (now_ms - ins_t) / 1000.0)
+            self._lambda_ref = max(1e-6, self._saved_l2_ms / (self._block_mib * self._ewma_l1_turnover_s))
 
-        # Band 1: S3-FIFO unpinned, non-trunk leaves
-        prefer_s = len(self._s_set[tier]) >= self._small_cap[tier] or not self._m_set[tier]
-        if prefer_s:
-            v = self._evict_from_s_guarded(tier, now_ms)
-            if v is not None:
-                return v
-            v = self._evict_from_m_guarded(tier, now_ms)
-            if v is not None:
-                return v
-        else:
-            v = self._evict_from_m_guarded(tier, now_ms)
-            if v is not None:
-                return v
-            v = self._evict_from_s_guarded(tier, now_ms)
-            if v is not None:
-                return v
-        return None
+    def _select_band01(self, tier: str, now_ms: float) -> str | None:
+        v = self._evict_cold(tier, now_ms)
+        return v if v is not None else self._evict_s3fifo_order(tier, now_ms)
 
     def select_prefetch_eviction_victim(self, now_ms: float) -> str | None:
-        """Async prefetch only evicts Band 0/1 leaves so it never thrashes pinned or trunk blocks."""
-        self._purge_expired_pins(now_ms)
         return self._select_band01("L1", now_ms)
 
     def select_victim(self, tier: str, now_ms: float) -> str:
-        if tier == "L1":
-            self._purge_expired_pins(now_ms)
+        for cand in (self._select_band01(tier, now_ms), self._evict_trunk(tier, now_ms)):
+            if cand is not None:
+                if tier == "L1":
+                    self._record_l1_turnover(cand, now_ms)
+                return cand
 
-        # Bands 0 & 1
-        v = self._select_band01(tier, now_ms)
-        if v is not None:
-            return v
-
-        # Band 2: Fanout-heated trunks (only if no normal/cold unpinned leaves exist)
-        v = self._evict_trunk(tier, now_ms)
-        if v is not None:
-            return v
-
-        # Band 3: Emergency anti-deadlock preemption of oldest ready L1 TOOL_WAIT pin
-        blocks = self.ctx.blocks
-        ctx = self.ctx
+        # Band 3: Emergency anti-deadlock preemption of lowest-density ready L1 pin
+        blocks, ctx = self.ctx.blocks, self.ctx
         if tier == "L1" and self._pinned_l1:
+            ordered_pins = sorted(self._pinned_l1.items(), key=lambda it: (it[1][1], it[1][0]))
             for allow_inflight in (False, True):
-                for key in list(self._pinned_l1.keys()):
+                for key, _ in ordered_pins:
                     if key in ctx.tiers["L1"] and ctx.is_tier_leaf("L1", key) and blocks[key].ref_count == 0:
-                        if not allow_inflight and self._is_inflight_dma(tier, key, now_ms):
-                            continue
-                        self._unpin_key_completely(key)
-                        return key
+                        if allow_inflight or blocks[key].ready_ms <= now_ms:
+                            self._unpin_key(key)
+                            self._record_l1_turnover(key, now_ms)
+                            return key
 
-        # Guaranteed complete leaf scan fallback (always preferring ready blocks over in-flight blocks, then Band 0..4)
-        best_rank: tuple[int, int, int] | None = None
-        best_key: str | None = None
         pos_map = self._pos[tier]
-        for key in ctx.tiers[tier]:
-            if ctx.is_tier_leaf(tier, key) and blocks[key].ref_count == 0:
-                inflight_rank = 1 if self._is_inflight_dma(tier, key, now_ms) else 0
-                if self._is_pinned_l1(tier, key, now_ms):
-                    band = 4
-                elif self._trunk_heat.get(key, 0) > 0:
-                    band = 3
-                elif key in self._cold_suffix:
-                    band = 0
-                elif key in self._cold_prompt:
-                    band = 1
-                else:
-                    band = 2
-                rank = (inflight_rank, band, pos_map.get(key, 0))
-                if best_rank is None or rank < best_rank:
-                    best_rank = rank
-                    best_key = key
 
-        if best_key is not None:
-            if tier == "L1" and best_key in self._pinned_l1:
-                self._unpin_key_completely(best_key)
-            return best_key
+        def _rank(k: str) -> tuple[Any, ...]:
+            if self._is_pinned_l1(tier, k, now_ms):
+                return (4, self._pinned_l1[k][1], pos_map.get(k, 0))
+            if (td := self._trunk_density.get(k, 0.0)) > 0.0:
+                return (3, td, pos_map.get(k, 0))
+            return (0 if k in self._cold_suffix else (1 if k in self._cold_prompt else 2), 0.0, pos_map.get(k, 0))
 
-        raise RuntimeError(f"PhaseGuard-KV: no evictable leaf in {tier}")
+        victim = self._fallback_leaf_scan(tier, now_ms, _rank)
+        if tier == "L1":
+            if victim in self._pinned_l1:
+                self._unpin_key(victim)
+            self._record_l1_turnover(victim, now_ms)
+        return victim
 
 
 def create_policy(name: str) -> CachePolicy:

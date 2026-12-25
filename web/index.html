@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RadixPulse v2.1 — Live 3-Tier KV-Cache Race &amp; Radix-Tree Telemetry Console</title>
-  <meta name="description" content="Real-time 60fps Radix-Tree and 3-tier KV-cache policy race simulator (L1 HBM / L2 DRAM / L3 NVMe) with RadixLRU (Leaf-Priority Radix Attention approx.), Mooncake FAST'25 JSONL schema compatibility, and vLLM/BurstGPT trace ingestion." />
+  <title>RadixPulse v3.0 — Live 3-Tier KV-Cache Race &amp; Radix-Tree Telemetry Console</title>
+  <meta name="description" content="Real-time 60fps Radix-Tree and 3-tier KV-cache policy race simulator (L1 HBM / L2 DRAM / L3 NVMe) with analytical adaptive PhaseGuard-KV v3 (no static capacity/duration magic constants), real NVIDIA A100-40GB vLLM calibration, and Mooncake/vLLM open-trace ingestion." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230B0E14'/%3E%3Ccircle cx='16' cy='7' r='3' fill='%23FF5A36'/%3E%3Cpath d='M16 10 L9 18 M16 10 L23 18 M9 18 L6 25 M23 18 L26 25' stroke='%2338BDF8' stroke-width='2' fill='none'/%3E%3Ccircle cx='9' cy='18' r='2.5' fill='%2310B981'/%3E%3Ccircle cx='23' cy='18' r='2.5' fill='%23FF5A36'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -16,7 +16,7 @@
         <div class="brand-row">
           <span class="live-dot" id="live-dot" aria-hidden="true"></span>
           <h1 class="brand-title">RadixPulse</h1>
-          <span class="version-tag">v2.1</span>
+          <span class="version-tag">v3.0</span>
           <span class="kicker-sep" aria-hidden="true">/</span>
           <span class="brand-kicker" data-i18n="kicker">MODELSCOPE AI OPEN 2027 · T3.2 推理经济性</span>
         </div>
@@ -133,7 +133,7 @@
             <div class="panel-head panel-head-scope">
               <div class="panel-legend">
                 <span><i class="sw sw-l1"></i><em data-i18n="leg_l1">L1 HBM 占用 (8G)</em></span>
-                <span><i class="sw sw-pin"></i><em data-i18n="leg_pin">TOOL_WAIT 软锁 (≤4G)</em></span>
+                <span><i class="sw sw-pin"></i><em data-i18n="leg_pin">TOOL_WAIT 动态软锁</em></span>
                 <span><i class="sw sw-l2"></i><em data-i18n="leg_l2">L2 DRAM (16G)</em></span>
                 <span><i class="sw sw-l3"></i><em data-i18n="leg_l3">L3 累计读出 (实线 vs 虚线基线)</em></span>
                 <span><i class="sw sw-shed"></i><em data-i18n="leg_shed">剪枝直收点</em></span>
@@ -266,7 +266,7 @@
         <div class="band-head band-head-split">
           <div class="band-title-row">
             <span class="band-idx">04</span>
-            <h2 id="ledger-heading" data-i18n="band4_title">开放 Trace 生态兼容（Mooncake / vLLM）、30 组消融账本与零共享反例</h2>
+            <h2 id="ledger-heading" data-i18n="band4_title">开放 Trace 生态兼容（Mooncake / vLLM）、30 组消融、3P 去钩子 + 10N 噪声、真卡校准与代价权衡</h2>
           </div>
           <div class="ledger-filters">
             <label for="table-regime-filter" class="deck-label" data-i18n="lbl_filter">筛选场景</label>
@@ -370,6 +370,87 @@
           </div>
         </div>
 
+        <!-- REAL NVIDIA A100-40GB GPU VALIDATION & SIMULATOR CALIBRATION -->
+        <div class="gpu-cal-block" id="gpu-cal-block" aria-labelledby="gpu-cal-heading">
+          <div class="robustness-top">
+            <span class="mc-tag mc-tag-gpu">REAL NVIDIA A100-SXM4-40GB · LIVE vLLM + PHASE 1 HARDWARE MICROBENCHMARKS</span>
+            <h3 id="gpu-cal-heading" class="rail-title" data-i18n="gpu_cal_title">真机 NVIDIA A100-40GB 硬件实测与 vLLM 误差校准闭环</h3>
+            <p id="gpu-cal-desc" class="rail-sub" data-i18n="gpu_cal_desc">在 Vertex AI Spot NVIDIA A100-SXM4-40GB（a2-highgpu-1g + 150 GB pd-ssd）实测 PCIe 锁页带宽、本地 SSD、DMA-Decode 干扰，并运行真实 vLLM（Qwen2.5-7B-Instruct BF16）多轮 Agent 轨迹直接校准仿真器误差带。</p>
+          </div>
+          <div class="cal-kpi-strip" id="gpu-cal-kpis"></div>
+          <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
+          <div class="table-scroll">
+            <table class="data-table data-table-compact" id="gpu-cal-table">
+              <thead>
+                <tr>
+                  <th data-i18n="th_gpu_run">真机实验组</th>
+                  <th data-i18n="th_kv_pool">真实 GPU KV 池</th>
+                  <th class="num" data-i18n="th_real_ttft">真机 Mean / P95</th>
+                  <th class="num" data-i18n="th_sim_ttft">仿真 Mean / P95</th>
+                  <th class="num">Mean / P95 MAPE</th>
+                  <th class="num" data-i18n="th_resume_ttft">恢复步 Mean / P95</th>
+                  <th class="num" data-i18n="th_hit_cmp">真机 / 仿真命中率</th>
+                </tr>
+              </thead>
+              <tbody id="gpu-cal-tbody"></tbody>
+            </table>
+          </div>
+          <p id="gpu-cal-scope" class="cal-scope-note">—</p>
+        </div>
+
+        <!-- ANALYTICAL v3 CROSS-MODEL GENERALIZATION & HONEST COST TRADE-OFF LEDGER -->
+        <div class="v3-analytical-block" id="v3-analytical-block" aria-labelledby="v3-heading">
+          <div class="robustness-top">
+            <span class="mc-tag mc-tag-v3">PHASEGUARD-KV v3 · NO STATIC CAPACITY/DURATION MAGIC CONSTANTS · CROSS-MODEL &amp; PARETO</span>
+            <h3 id="v3-heading" class="rail-title" data-i18n="v3_cm_title">跨模型与跨 Agent 等待分布泛化矩阵（10 组 · 消除静态容量/时长魔法数）</h3>
+            <p class="rail-sub" data-i18n="v3_cm_desc">同一套解析价值密度 + 在线阴影价格 λ_L1 + 残差分位数 Q_ρ + 预取三道门框架（仅保留常规在线控制超参），不改任何阈值直接横跨 Qwen2.5-32B、Qwen2.5-7B 与 MLA 轻 KV 高重算模型及快/中/慢三档 Agent 等待分布。</p>
+          </div>
+          <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
+          <div class="table-scroll">
+            <table class="data-table" id="cross-model-table">
+              <thead>
+                <tr>
+                  <th data-i18n="th_model">模型几何</th>
+                  <th data-i18n="th_agent_env">Agent / 存储环境</th>
+                  <th class="num">L1 Wall</th>
+                  <th class="num">RadixLRU P95</th>
+                  <th class="num">PhaseGuard v3 P95</th>
+                  <th class="num">P95 Δ</th>
+                  <th class="num" data-i18n="th_l3_delta">L3 读出 Δ</th>
+                  <th class="num" data-i18n="th_npl1">无锁短请求 L1 (RL→PG)</th>
+                  <th class="num">PF Waste</th>
+                </tr>
+              </thead>
+              <tbody id="cross-model-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="robustness-sub">
+            <div class="robustness-top">
+              <h3 class="rail-title" data-i18n="v3_cost_title">诚实代价权衡账本（Solved X → Caused Y）· 81 组离线帕累托网格差距与 Chunked Overlap</h3>
+              <p class="rail-sub" data-i18n="v3_cost_desc">量化软锁是否挤压同机无工具短请求（Non-Pinned L1 Hit）、预取引起的真实 PCIe 阻塞（Demand Stall）、未消费预取浪费、剪枝误杀重算（0.000 GiB）、以及零调参自适应策略相对 27 点静态帕累托网格最优解的毫秒差距。</p>
+            </div>
+            <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
+            <div class="table-scroll">
+              <table class="data-table" id="cost-tradeoff-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="th_regime">负载场景</th>
+                    <th class="num" data-i18n="th_npl1_delta">无锁 L1 变化</th>
+                    <th class="num" data-i18n="th_live_evict">活跃逐出 (RL→PG)</th>
+                    <th class="num" data-i18n="th_pf_stall">预取引致阻塞</th>
+                    <th class="num" data-i18n="th_pf_waste_col">预取浪费 (GiB / %)</th>
+                    <th class="num" data-i18n="th_shed_recomp">剪枝误杀重算</th>
+                    <th class="num" data-i18n="th_pareto_gap">距静态帕累托最优</th>
+                    <th class="num" data-i18n="th_overlap">Chunked Overlap Δ</th>
+                  </tr>
+                </thead>
+                <tbody id="cost-tradeoff-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div class="sanity-block" aria-labelledby="sanity-heading">
           <div class="sanity-top">
             <h3 id="sanity-heading" class="rail-title" data-i18n="sanity_title">病态零共享反例校验（zero_sharing_random · RSI-010 防虚假加速门禁）</h3>
@@ -399,7 +480,7 @@
 
     <footer class="console-footer" role="contentinfo">
       <div class="footer-left">
-        <strong>RadixPulse v2.1</strong> · Apache-2.0 · Qwen2.5-32B-Instruct BF16 (64L × 8 KV Heads × 128d × 2B = 256 KiB/tok, 4 MiB/block)
+        <strong>RadixPulse v3.0</strong> · Apache-2.0 · Analytical Adaptive PhaseGuard-KV v3 + Real NVIDIA A100-40GB Calibration
       </div>
       <div class="footer-right">
         <span data-i18n="footer_repro">纯 Python 3 标准库内核 · 一键复现：<code>python3 -m radixpulse.cli benchmark --seed 2027 --verify-invariants</code></span>
@@ -432,12 +513,13 @@
             <p data-i18n="mod_p2">严格遵循 Transformer 因果注意力：沿 L1 ∪ L2 ∪ L3 匹配最长连续前缀，首个全层缺失块即终止匹配并重算。不可变 KV 块通过 <code>resident_in_l3</code> 标记避免从 L2 淘汰至 L3 时重复写回 NVMe（零写放大、零总线排队）；L3 命中走真实 2-hop 路径（NVMe 6 GB/s → Host DRAM → PCIe H2D 32 GB/s → HBM）；三条物理总线采用严格非重叠区间调度，每个 KV 块携带统一就绪屏障 <code>ready_ms</code>（含逐块 12 ms/tok 解码就绪）。</p>
           </div>
           <div class="formula-col">
-            <h3 data-i18n="mod_h3">3. 四项刚性不变量与非理想信号鲁棒性（全 78 组每步验证）</h3>
+            <h3 data-i18n="mod_h3">3. 解析型自适应框架（PhaseGuard-KV v3）与四项刚性不变量</h3>
+            <p class="code-line">saved(b) = min(fetch_cost(b), recompute_cost(b));  density(b) = P(resume) · saved(b) / (MiB · τ)</p>
             <ul class="inv-list">
-              <li data-i18n="inv_1"><strong>字节守恒</strong>：任意事件步 t，三级均严格满足 <code>0 ≤ used_bytes == len(blocks) × 4 MiB ≤ capacity_bytes</code>。</li>
+              <li data-i18n="inv_1"><strong>字节守恒</strong>：任意事件步 t，三级均严格满足 <code>0 ≤ used_bytes == len(blocks) × block_bytes ≤ capacity_bytes</code>。</li>
               <li data-i18n="inv_2"><strong>层级互斥</strong>：任意 <code>prefix_key</code> 同一时刻至多驻留于 L1 / L2 / L3 之一，零重复占位。</li>
               <li data-i18n="inv_3"><strong>引用计数零泄漏</strong>：活跃请求执行期间对完整前缀加锁，步末归零；Radix 策略每步验证父节点层级不低于子节点。</li>
-              <li data-i18n="inv_4"><strong>零未来偷看</strong>：修改任意 <code>t &gt; t_cut</code> 未来事件后，<code>t ≤ t_cut</code> 全部状态与延迟比特级一致；<code>TOOL_WAIT</code> 软锁硬顶 ≤ 50% L1。</li>
+              <li data-i18n="inv_4"><strong>零未来偷看与动态软锁预算</strong>：修改任意 <code>t &gt; t_cut</code> 未来事件后，<code>t ≤ t_cut</code> 全部状态比特级一致；以在线阴影价格 <code>λ_L1</code>、动态预算（<code>L1 − decode − prefetch</code>）、工具残差分位数 <code>Q_ρ</code> 与预取三道门全面替代静态魔法常数。</li>
             </ul>
           </div>
         </div>

@@ -160,6 +160,8 @@ def check_alignment_and_clipping(page: Page, vw: int) -> dict[str, Any]:
             ['mooncake-strip', '.mooncake-strip'],
             ['ablation-table-scroll', '.band-ledger > .table-scroll'],
             ['robustness-block', '.robustness-block'],
+            ['gpu-cal-block', '.gpu-cal-block'],
+            ['v3-analytical-block', '.v3-analytical-block'],
             ['sanity-block', '.sanity-block'],
             ['footer', '.console-footer'],
           ];

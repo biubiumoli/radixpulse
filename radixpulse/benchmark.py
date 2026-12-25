@@ -9,14 +9,16 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .adapters import export_mooncake_jsonl, load_mooncake_jsonl_with_metadata
-from .policies import POLICY_NAMES
+from .policies import POLICY_NAMES, PhaseGuardKVPolicy
 from .schema import (
     GIB,
+    MODEL_PROFILES,
     PATHOLOGICAL_REGIME,
     PRODUCTION_REGIMES,
     HardwareConfig,
     SignalNoiseConfig,
     TraceEvent,
+    make_model_hardware_config,
 )
 from .simulator import (
     KVCacheSimulator,
@@ -25,7 +27,7 @@ from .simulator import (
     apply_signal_imperfections,
     simulate_trace,
 )
-from .traces import generate_all_traces
+from .traces import generate_all_traces, generate_regime_trace
 
 REPLAY_POLICIES: tuple[str, ...] = ("FIFO", "LRU", "RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV")
 SWEEP_L1_GIB_VALUES: tuple[int, ...] = (4, 8, 16, 32)
@@ -63,6 +65,10 @@ CSV_FIELDS: tuple[str, ...] = (
     "peak_l2_used_bytes",
     "peak_l3_used_bytes",
     "peak_l1_pinned_bytes",
+    "non_pinned_l1_hit_rate",
+    "live_evictions",
+    "demand_stall_attributed_to_prefetch_ms",
+    "shed_reuse_recompute_gib",
 )
 
 
@@ -279,6 +285,169 @@ def _render_markdown_tables(
         )
     lines.append("")
     return "\n".join(lines)
+
+
+def _is_pareto_dominated(cand: dict[str, Any], others: Sequence[dict[str, Any]]) -> bool:
+    """Check if cand is strictly dominated on (lower P95, lower wasted PF GiB, higher non-pinned L1 hit)."""
+    for o in others:
+        if o is cand:
+            continue
+        better_or_eq = (
+            o["ttft_p95_ms"] <= cand["ttft_p95_ms"] + 1e-6
+            and o["wasted_prefetch_gib"] <= cand["wasted_prefetch_gib"] + 1e-6
+            and o["non_pinned_l1_hit_rate"] >= cand["non_pinned_l1_hit_rate"] - 1e-6
+        )
+        strictly_better = (
+            o["ttft_p95_ms"] < cand["ttft_p95_ms"] - 1e-4
+            or o["wasted_prefetch_gib"] < cand["wasted_prefetch_gib"] - 1e-4
+            or o["non_pinned_l1_hit_rate"] > cand["non_pinned_l1_hit_rate"] + 1e-4
+        )
+        if better_or_eq and strictly_better:
+            return True
+    return False
+
+
+def _run_cross_model_generalization(seed: int, *, verify_invariants: bool = False) -> list[dict[str, Any]]:
+    """Evaluate zero-magic-constant PhaseGuard-KV v3 across 3 distinct model geometries & agent wait profiles."""
+    specs: list[tuple[str, str, float, float, float | None, str]] = [
+        ("qwen25_32b_bf16", "SWE_1.0x", 1.0, 6e9, None, "32B BF16 · Iso-Token Wall (8.00 GiB) · SWE 0.7-4.2s"),
+        ("qwen25_32b_bf16", "FastSearch_0.2x", 0.2, 6e9, None, "32B BF16 · Fast Search Agent (0.14-0.84s wait)"),
+        ("qwen25_32b_bf16", "SlowHuman_3.0x", 3.0, 6e9, None, "32B BF16 · Slow Human-in-the-Loop (2.1-12.6s wait)"),
+        ("qwen25_7b_bf16", "SWE_1.0x", 1.0, 6e9, None, "7B BF16 · Iso-Token Wall (1.75 GiB) · 6 GB/s NVMe"),
+        ("qwen25_7b_bf16", "SWE_1.0x_CloudSSD", 1.0, 1.5e9, None, "7B BF16 · Iso-Token Wall (1.75 GiB) · 1.5 GB/s Cloud SSD"),
+        ("qwen25_7b_bf16", "SlowHuman_3.0x", 3.0, 1.5e9, None, "7B BF16 · Slow Human-in-the-Loop · 1.5 GB/s Cloud SSD"),
+        ("qwen25_7b_bf16", "Fixed8GiB_NoWall", 1.0, 6e9, 8.0, "7B BF16 · Fixed 8.00 GiB L1 (Wall Vanishes: 9,362 blks)"),
+        ("mla_light_kv_high_recompute", "SWE_1.0x", 1.0, 6e9, None, "MLA Light-KV 1.65x Recomp · Iso-Token Wall (2.11 GiB) · 6 GB/s"),
+        ("mla_light_kv_high_recompute", "SWE_1.0x_CloudSSD", 1.0, 1.5e9, None, "MLA Light-KV 1.65x Recomp · Iso-Token Wall (2.11 GiB) · 1.5 GB/s"),
+        ("mla_light_kv_high_recompute", "SlowHuman_3.0x", 3.0, 1.5e9, None, "MLA Light-KV 1.65x Recomp · Slow Human-in-the-Loop · 1.5 GB/s"),
+    ]
+    rows: list[dict[str, Any]] = []
+    for prof, wait_tag, wait_scale, nvme_bw, fixed_l1_gib, desc in specs:
+        mcfg = make_model_hardware_config(
+            prof,
+            l1_blocks=2048,
+            l2_blocks=4096,
+            l3_blocks=65536,
+            l1_gib=fixed_l1_gib,
+            l3_nvme_bw_bytes_per_s=nvme_bw,
+        )
+        evts = generate_regime_trace(SWEEP_REGIME, seed=seed, config=mcfg, tool_wait_scale=wait_scale)
+        r_rl = simulate_trace(evts, policy="RadixLRU", config=mcfg, verify_invariants=verify_invariants)
+        r_s3 = simulate_trace(evts, policy="S3FIFO-Prefix", config=mcfg, verify_invariants=verify_invariants)
+        r_pg = simulate_trace(evts, policy="PhaseGuard-KV", config=mcfg, verify_invariants=verify_invariants)
+        rows.append(
+            {
+                "model_profile": prof,
+                "model_display": MODEL_PROFILES[prof]["display_name"],
+                "agent_wait_profile": wait_tag,
+                "description": desc,
+                "kv_bytes_per_token": mcfg.kv_bytes_per_token,
+                "l1_gib": round(mcfg.l1_hbm_capacity_bytes / GIB, 3),
+                "l1_capacity_blocks": mcfg.l1_capacity_blocks,
+                "l3_nvme_gb_s": round(nvme_bw / 1e9, 2),
+                "radix_lru_p95_ms": round(r_rl.ttft_p95_ms, 3),
+                "s3fifo_p95_ms": round(r_s3.ttft_p95_ms, 3),
+                "phaseguard_p95_ms": round(r_pg.ttft_p95_ms, 3),
+                "p95_reduction_vs_radix_pct": round(-_pct_delta(r_pg.ttft_p95_ms, r_rl.ttft_p95_ms), 2),
+                "radix_lru_l3_read_gib": round(r_rl.l3_read_gib, 4),
+                "phaseguard_l3_read_gib": round(r_pg.l3_read_gib, 4),
+                "l3_read_reduction_pct": round(-_pct_delta(r_pg.l3_read_gib, r_rl.l3_read_gib), 2),
+                "phaseguard_l1_hit_rate": round(r_pg.l1_hit_rate, 6),
+                "phaseguard_non_pinned_l1_hit_rate": round(r_pg.non_pinned_l1_hit_rate, 6),
+                "radix_lru_non_pinned_l1_hit_rate": round(r_rl.non_pinned_l1_hit_rate, 6),
+                "phaseguard_prefetch_waste_rate": round(r_pg.prefetch_waste_rate, 6),
+                "phaseguard_demand_stall_from_pf_ms": round(r_pg.demand_stall_attributed_to_prefetch_ms, 3),
+                "policy_diagnostics": r_pg.policy_diagnostics,
+            }
+        )
+    return rows
+
+
+def _run_pareto_grid_sensitivity(
+    traces: dict[str, list[TraceEvent]],
+    cfg: HardwareConfig,
+    ablation_lookup: dict[tuple[str, str], dict[str, Any]],
+) -> dict[str, Any]:
+    """Offline static parameter grid (pin_ratio x prefetch_ratio x pin_mult) vs zero-tuning PhaseGuard-KV v3."""
+    pin_ratios = (0.20, 0.50, 0.75)
+    pf_ratios = (0.00, 0.15, 0.35)
+    pin_mults = (0.9, 1.5, 2.2)
+    target_regimes = ("mixed_production_diurnal", "multi_turn_tool_loop", "fanout_subagent_tree")
+    out: dict[str, Any] = {"grid_axes": {"pin_ratios": list(pin_ratios), "prefetch_ratios": list(pf_ratios), "pin_mults": list(pin_mults)}, "regimes": {}}
+
+    for regime in target_regimes:
+        evts = traces[regime]
+        grid_points: list[dict[str, Any]] = []
+        for pr in pin_ratios:
+            for pfr in pf_ratios:
+                for pm in pin_mults:
+                    pol = PhaseGuardKVPolicy(static_pin_ratio=pr, static_prefetch_ratio=pfr, static_pin_multiplier=pm)
+                    res = simulate_trace(evts, policy=pol, config=cfg, verify_invariants=False)
+                    grid_points.append(
+                        {
+                            "pin_ratio": pr,
+                            "prefetch_ratio": pfr,
+                            "pin_mult": pm,
+                            "ttft_p95_ms": round(res.ttft_p95_ms, 3),
+                            "ttft_mean_ms": round(res.ttft_mean_ms, 3),
+                            "wasted_prefetch_gib": round(res.wasted_prefetch_gib, 4),
+                            "prefetch_gib": round(res.prefetch_gib, 4),
+                            "non_pinned_l1_hit_rate": round(res.non_pinned_l1_hit_rate, 6),
+                            "l3_read_gib": round(res.l3_read_gib, 4),
+                            "demand_stall_from_pf_ms": round(res.demand_stall_attributed_to_prefetch_ms, 3),
+                        }
+                    )
+        frontier = [pt for pt in grid_points if not _is_pareto_dominated(pt, grid_points)]
+        best_grid_p95 = min(pt["ttft_p95_ms"] for pt in grid_points)
+        pg_row = ablation_lookup[(regime, "PhaseGuard-KV")]
+        adaptive_pt = {
+            "ttft_p95_ms": round(pg_row["ttft_p95_ms"], 3),
+            "ttft_mean_ms": round(pg_row["ttft_mean_ms"], 3),
+            "wasted_prefetch_gib": round(pg_row["wasted_prefetch_gib"], 4),
+            "prefetch_gib": round(pg_row["prefetch_gib"], 4),
+            "non_pinned_l1_hit_rate": round(pg_row["non_pinned_l1_hit_rate"], 6),
+            "l3_read_gib": round(pg_row["l3_read_gib"], 4),
+            "demand_stall_from_pf_ms": round(pg_row["demand_stall_attributed_to_prefetch_ms"], 3),
+        }
+        on_or_beats_frontier = not _is_pareto_dominated(adaptive_pt, grid_points)
+        out["regimes"][regime] = {
+            "num_grid_points": len(grid_points),
+            "num_pareto_frontier_points": len(frontier),
+            "best_static_grid_p95_ms": best_grid_p95,
+            "adaptive_v3": adaptive_pt,
+            "adaptive_gap_to_best_grid_p95_ms": round(adaptive_pt["ttft_p95_ms"] - best_grid_p95, 3),
+            "adaptive_non_dominated_vs_grid": on_or_beats_frontier,
+            "frontier_points": sorted(frontier, key=lambda x: x["ttft_p95_ms"]),
+        }
+    return out
+
+
+def _run_chunked_prefill_overlap_comparison(
+    traces: dict[str, list[TraceEvent]],
+    cfg: HardwareConfig,
+    ablation_lookup: dict[tuple[str, str], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compare serial-barrier TTFT vs chunked prefill compute-transfer overlap across all 5 regimes."""
+    ov_cfg = replace(cfg, chunked_prefill_overlap=True)
+    rows: list[dict[str, Any]] = []
+    for regime in PRODUCTION_REGIMES:
+        evts = traces[regime]
+        rl_ov = simulate_trace(evts, policy="RadixLRU", config=ov_cfg)
+        pg_ov = simulate_trace(evts, policy="PhaseGuard-KV", config=ov_cfg)
+        rl_ser = ablation_lookup[(regime, "RadixLRU")]
+        pg_ser = ablation_lookup[(regime, "PhaseGuard-KV")]
+        rows.append(
+            {
+                "regime": regime,
+                "radix_lru_serial_p95_ms": round(rl_ser["ttft_p95_ms"], 3),
+                "radix_lru_overlap_p95_ms": round(rl_ov.ttft_p95_ms, 3),
+                "phaseguard_serial_p95_ms": round(pg_ser["ttft_p95_ms"], 3),
+                "phaseguard_overlap_p95_ms": round(pg_ov.ttft_p95_ms, 3),
+                "overlap_p95_reduction_pct": round(-_pct_delta(pg_ov.ttft_p95_ms, rl_ov.ttft_p95_ms), 2),
+                "serial_p95_reduction_pct": round(-_pct_delta(pg_ser["ttft_p95_ms"], rl_ser["ttft_p95_ms"]), 2),
+            }
+        )
+    return rows
 
 
 def run_benchmark_suite(
@@ -546,10 +715,43 @@ def run_benchmark_suite(
 
     headline = _build_headline_comparisons(ablation_rows)
 
+    # 7. Cross-model & cross-agent generalization matrix (zero magic-constant changes)
+    cross_model_rows = _run_cross_model_generalization(seed=seed, verify_invariants=verify_invariants)
+
+    # 8. Offline Pareto grid sensitivity analysis vs zero-tuning PhaseGuard-KV v3
+    pareto_sensitivity = _run_pareto_grid_sensitivity(traces, cfg, ablation_lookup)
+
+    # 9. Chunked prefill compute-transfer overlap comparison
+    overlap_rows = _run_chunked_prefill_overlap_comparison(traces, cfg, ablation_lookup)
+
+    # 10. Honest cost & side-effects attribution summary (Solved X -> Caused Y)
+    cost_side_effects: list[dict[str, Any]] = []
+    for regime in PRODUCTION_REGIMES:
+        rl = ablation_lookup[(regime, "RadixLRU")]
+        pg = ablation_lookup[(regime, "PhaseGuard-KV")]
+        cost_side_effects.append(
+            {
+                "regime": regime,
+                "radix_lru_non_pinned_l1_hit_rate": rl["non_pinned_l1_hit_rate"],
+                "phaseguard_non_pinned_l1_hit_rate": pg["non_pinned_l1_hit_rate"],
+                "non_pinned_l1_delta_pp": round(
+                    (pg["non_pinned_l1_hit_rate"] - rl["non_pinned_l1_hit_rate"]) * 100.0, 2
+                ),
+                "radix_lru_live_evictions": rl["live_evictions"],
+                "phaseguard_live_evictions": pg["live_evictions"],
+                "demand_stall_attributed_to_prefetch_ms": pg["demand_stall_attributed_to_prefetch_ms"],
+                "prefetch_gib": pg["prefetch_gib"],
+                "wasted_prefetch_gib": pg["wasted_prefetch_gib"],
+                "prefetch_waste_rate": pg["prefetch_waste_rate"],
+                "shed_reuse_recompute_gib": pg["shed_reuse_recompute_gib"],
+                "policy_diagnostics": pg["policy_diagnostics"],
+            }
+        )
+
     summary_payload: dict[str, Any] = {
         "metadata": {
             "package": "radixpulse",
-            "version": "2.1.0",
+            "version": "3.0.0",
             "seed": seed,
             "total_runs": len(ablation_rows) + len(sweep_rows) + len(sanity_rows),
             "production_regimes": list(PRODUCTION_REGIMES),
@@ -562,7 +764,7 @@ def run_benchmark_suite(
             "zero_sharing_p95_ms": round(base_p95, 6),
             "zero_sharing_num_requests": len(zero_events),
             "invariants_verified_all_runs": bool(verify_invariants),
-            "hardware_calibration_status": "assumed_baseline_parameters_uncalibrated_to_real_gpu",
+            "hardware_calibration_status": "baseline_32b_analytical_plus_real_gpu_7b_calibration",
             "radix_lru_baseline_note": "Leaf-Priority Radix Attention approx.",
             "mooncake_compat_note": "Mooncake FAST'25 JSONL Schema Compatible (Self-Roundtrip Verified; Real Cluster Calibration Planned for Phase 2)",
             "mooncake_adapter_metadata": mooncake_adapter_meta.to_dict(),
@@ -576,6 +778,10 @@ def run_benchmark_suite(
         "mooncake_open_compat_5run": mooncake_compat_rows,
         "paired_hooks_off_ablation": paired_hooks_off_rows,
         "imperfect_signal_ablation": imperfect_signal_rows,
+        "cross_model_generalization": cross_model_rows,
+        "pareto_grid_sensitivity": pareto_sensitivity,
+        "chunked_prefill_overlap_comparison": overlap_rows,
+        "cost_side_effects_summary": cost_side_effects,
     }
 
     (out_dir / "benchmark_summary.json").write_text(

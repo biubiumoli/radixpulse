@@ -331,6 +331,12 @@ class SimulationResult:
     peak_l1_pinned_bytes: int
     invariants_verified: bool
     l3_clean_relink_bytes: int = 0
+    non_pinned_l1_hit_rate: float = 0.0
+    non_pinned_prompt_blocks: int = 0
+    live_evictions: int = 0
+    demand_stall_attributed_to_prefetch_ms: float = 0.0
+    shed_reuse_recompute_bytes: int = 0
+    policy_diagnostics: dict[str, float] = field(default_factory=dict)
     steps: list[StepRecord] = field(default_factory=list)
     timeline: list[TimelineFrame] = field(default_factory=list)
 
@@ -419,50 +425,106 @@ class SimulationResult:
             "peak_l3_used_bytes": self.peak_l3_used_bytes,
             "peak_l1_pinned_bytes": self.peak_l1_pinned_bytes,
             "invariants_verified": self.invariants_verified,
+            "non_pinned_l1_hit_rate": round(self.non_pinned_l1_hit_rate, 6),
+            "non_pinned_prompt_blocks": self.non_pinned_prompt_blocks,
+            "live_evictions": self.live_evictions,
+            "demand_stall_attributed_to_prefetch_ms": round(self.demand_stall_attributed_to_prefetch_ms, 6),
+            "shed_reuse_recompute_bytes": self.shed_reuse_recompute_bytes,
+            "shed_reuse_recompute_gib": round(self.shed_reuse_recompute_bytes / GIB, 6),
+            "policy_diagnostics": dict(self.policy_diagnostics),
         }
 
 
 class _BusChannel:
     """Strict non-overlapping interval scheduler for a physical bus (PCIe H2D, PCIe D2H, or NVMe).
 
-    Guarantees zero bus overlap while preventing phantom head-of-line idle blocking when
-    a transfer with a future upstream dependency (e.g. Hop 2 of an L3 read or writeback of
-    an in-flight decode block) is scheduled ahead of an otherwise-idle bus window.
+    Tags every reserved interval with its traffic source ('demand', 'prefetch', 'l3_hop2', 'wb')
+    so demand stall caused specifically by speculative prefetch contention is attributed exactly.
     """
 
     def __init__(self) -> None:
-        self._intervals: list[tuple[float, float]] = []
+        self._intervals: list[tuple[float, float, str]] = []
         self.free_ms: float = 0.0
 
     def reset_to(self, val: float) -> None:
         self._intervals.clear()
         self.free_ms = float(val)
         if self.free_ms > 0.0:
-            self._intervals.append((0.0, self.free_ms))
+            self._intervals.append((0.0, self.free_ms, "init"))
 
     def active_intervals(self, now_ms: float) -> list[tuple[float, float]]:
-        return [(round(s, 9), round(e, 9)) for s, e in self._intervals if e > now_ms]
+        return [(round(s, 9), round(e, 9)) for s, e, _ in self._intervals if e > now_ms]
 
-    def schedule(self, now_ms: float, dep_ready_ms: float, duration_ms: float) -> float:
-        earliest = max(now_ms, dep_ready_ms)
-        if self._intervals and self._intervals[0][1] <= now_ms:
-            self._intervals = [iv for iv in self._intervals if iv[1] > now_ms]
+    def backlog_ms(self, now_ms: float) -> float:
+        """Total remaining busy time queued on this bus from now_ms onward."""
+        total = 0.0
+        for s, e, _ in self._intervals:
+            if e > now_ms:
+                total += e - max(s, now_ms)
+        return total
 
+    def _find_slot(
+        self,
+        earliest: float,
+        duration_ms: float,
+        *,
+        ignore_source: str | None = None,
+    ) -> tuple[float, int]:
         cand = earliest
         insert_pos = len(self._intervals)
-        for idx, (start, end) in enumerate(self._intervals):
+        for idx, (start, end, src) in enumerate(self._intervals):
+            if ignore_source is not None and src == ignore_source:
+                continue
             if end <= cand:
                 continue
             if cand + duration_ms <= start:
                 insert_pos = idx
                 break
             cand = end
+        return cand, insert_pos
+
+    def schedule(
+        self,
+        now_ms: float,
+        dep_ready_ms: float,
+        duration_ms: float,
+        *,
+        source: str = "demand",
+    ) -> float:
+        earliest = max(now_ms, dep_ready_ms)
+        if self._intervals and self._intervals[0][1] <= now_ms:
+            self._intervals = [iv for iv in self._intervals if iv[1] > now_ms]
+
+        cand, insert_pos = self._find_slot(earliest, duration_ms)
         done = cand + duration_ms
         if duration_ms > 0.0:
-            self._intervals.insert(insert_pos, (cand, done))
+            self._intervals.insert(insert_pos, (cand, done, source))
         if done > self.free_ms:
             self.free_ms = done
         return done
+
+    def schedule_with_attribution(
+        self,
+        now_ms: float,
+        dep_ready_ms: float,
+        duration_ms: float,
+        *,
+        source: str = "demand",
+        blocker_source: str = "prefetch",
+    ) -> tuple[float, float]:
+        """Schedule transfer and return (done_ms, extra_wait_attributed_to_blocker_source_ms)."""
+        earliest = max(now_ms, dep_ready_ms)
+        if self._intervals and self._intervals[0][1] <= now_ms:
+            self._intervals = [iv for iv in self._intervals if iv[1] > now_ms]
+        cand_no_pf, _ = self._find_slot(earliest, duration_ms, ignore_source=blocker_source)
+        cand, insert_pos = self._find_slot(earliest, duration_ms)
+        done = cand + duration_ms
+        if duration_ms > 0.0:
+            self._intervals.insert(insert_pos, (cand, done, source))
+        if done > self.free_ms:
+            self.free_ms = done
+        extra_ms = max(0.0, cand - cand_no_pf)
+        return done, extra_ms
 
 
 class KVCacheSimulator:
@@ -504,7 +566,7 @@ class KVCacheSimulator:
         # Bounded physical L3 SSD residency ledger (tracks clean immutable copies on L3, <= l3_capacity_blocks)
         self._l3_persisted: OrderedDict[str, None] = OrderedDict()
 
-        # Exact integer byte counters
+        # Exact integer byte counters & honest side-effect telemetry
         self.l2_read_bytes: int = 0
         self.l2_write_bytes: int = 0
         self.l3_read_bytes: int = 0
@@ -513,6 +575,15 @@ class KVCacheSimulator:
         self.prefetch_bytes: int = 0
         self.wasted_prefetch_bytes: int = 0
         self.shed_bytes: int = 0
+        self.live_evictions: int = 0
+        self.demand_stall_attributed_to_prefetch_ms: float = 0.0
+        self.shed_reuse_recompute_bytes: int = 0
+        self._shed_keys: set[str] = set()
+        self._tool_sessions: set[str] = set()
+        self._non_pinned_l1_hit_blocks: int = 0
+        self._non_pinned_prompt_blocks: int = 0
+        self._ewma_req_blocks: float = 0.0
+        self._ewma_out_blocks: float = 0.0
 
         # Peak watermarks
         self.peak_l1_used_bytes: int = 0
@@ -521,6 +592,25 @@ class KVCacheSimulator:
         self.peak_l1_pinned_bytes: int = 0
 
         self.policy.bind(self)  # type: ignore[arg-type]
+
+    def bus_backlog_ms(self, channel: str, now_ms: float) -> float:
+        """Read-only observation of queued busy time on a physical bus channel."""
+        if channel == "pcie_h2d":
+            return self._pcie_h2d_bus.backlog_ms(now_ms)
+        if channel == "pcie_d2h":
+            return self._pcie_d2h_bus.backlog_ms(now_ms)
+        if channel == "nvme":
+            return self._nvme_bus.backlog_ms(now_ms)
+        raise ValueError(f"Unknown bus channel: {channel!r}")
+
+    def active_live_session_count(self) -> int:
+        return len(self._session_branches)
+
+    def ewma_request_blocks(self) -> float:
+        return self._ewma_req_blocks
+
+    def ewma_output_blocks(self) -> float:
+        return self._ewma_out_blocks
 
     @property
     def pcie_h2d_free_ms(self) -> float:
@@ -670,7 +760,7 @@ class KVCacheSimulator:
             overhead = 0.0 if self._burst_nvme_wb_event_id == self._current_event_seq else cfg.l3_access_overhead_ms
             self._burst_nvme_wb_event_id = self._current_event_seq
             nvme_ms = overhead + (bpb / cfg.l3_nvme_bw_bytes_per_s) * 1000.0
-            nvme_done = self._nvme_bus.schedule(now_ms, prior_ready_ms, nvme_ms)
+            nvme_done = self._nvme_bus.schedule(now_ms, prior_ready_ms, nvme_ms, source="wb_nvme")
             rec.ready_ms = nvme_done
             rec.l3_ready_ms = nvme_done
             rec.ready_source = "wb_l3"
@@ -689,10 +779,13 @@ class KVCacheSimulator:
         cfg = self.config
         bpb = cfg.kv_bytes_per_block
         prior_ready_ms = rec.ready_ms
+        if tier == "L1" and len(rec.owners) > 0:
+            self.live_evictions += 1
         self._remove_from_tier(tier, victim)
         if tier == "L1" and rec.prefetched_unconsumed:
             self.wasted_prefetch_bytes += bpb
             rec.prefetched_unconsumed = False
+            self.policy.on_prefetch_outcome(consumed=False)
 
         if tier == "L1":
             if cfg.l2_capacity_blocks > 0:
@@ -704,7 +797,7 @@ class KVCacheSimulator:
                 overhead = 0.0 if self._burst_d2h_event_id == self._current_event_seq else cfg.l2_access_overhead_ms
                 self._burst_d2h_event_id = self._current_event_seq
                 d2h_ms = overhead + (bpb / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
-                d2h_done = self._pcie_d2h_bus.schedule(now_ms, prior_ready_ms, d2h_ms)
+                d2h_done = self._pcie_d2h_bus.schedule(now_ms, prior_ready_ms, d2h_ms, source="wb_d2h")
                 rec.ready_ms = d2h_done
                 rec.ready_source = "wb_l2"
             elif cfg.l3_capacity_blocks > 0:
@@ -754,11 +847,14 @@ class KVCacheSimulator:
         if (l1 & l2) or (l1 & l3) or (l2 & l3):
             raise AssertionError("Tier exclusivity violated: a prefix_key resides in multiple tiers")
 
-        # 3. Pin budget cap (<= 50% L1 HBM)
+        # 3. Dynamic pin budget upper bound (no hardcoded 0.50 ratio; pure read-only check)
         pinned_bytes = self.policy.get_pinned_l1_bytes(now_ms)
-        max_pin_bytes = int(0.50 * self.config.l1_hbm_capacity_bytes)
-        if not (0 <= pinned_bytes <= max_pin_bytes):
-            raise AssertionError(f"Pin cap violated: pinned={pinned_bytes} > max={max_pin_bytes}")
+        max_pin_bytes = self.policy.get_pin_budget_bytes(now_ms)
+        if not (0 <= pinned_bytes <= max_pin_bytes <= self.config.l1_hbm_capacity_bytes):
+            raise AssertionError(
+                f"Dynamic pin budget violated: pinned={pinned_bytes}, budget={max_pin_bytes}, "
+                f"l1_cap={self.config.l1_hbm_capacity_bytes}"
+            )
 
         # 4. Refcount zero-leak & tier metadata alignment
         for tier in TIERS:
@@ -866,6 +962,7 @@ class KVCacheSimulator:
             rec = self.blocks[k]
             if rec.prefetched_unconsumed:
                 rec.prefetched_unconsumed = False
+                self.policy.on_prefetch_outcome(consumed=True)
             if rec.ready_ms > now_ms:
                 if rec.ready_source in ("prefetch", "l2_promote"):
                     if rec.ready_ms > inflight_l2_ready_ms:
@@ -883,7 +980,10 @@ class KVCacheSimulator:
         if l2_fetch_bytes > 0:
             max_l2_dep_ms = max((self.blocks[k].ready_ms for k in l2_hit_keys), default=0.0)
             l2_transfer_ms = cfg.l2_access_overhead_ms + (l2_fetch_bytes / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
-            l2_done_ms = self._pcie_h2d_bus.schedule(now_ms, max_l2_dep_ms, l2_transfer_ms)
+            l2_done_ms, pf_extra_l2 = self._pcie_h2d_bus.schedule_with_attribution(
+                now_ms, max_l2_dep_ms, l2_transfer_ms, source="demand", blocker_source="prefetch"
+            )
+            self.demand_stall_attributed_to_prefetch_ms += pf_extra_l2
             l2_stall_ms = max(
                 l2_done_ms - now_ms,
                 max(0.0, inflight_l2_ready_ms - now_ms),
@@ -899,14 +999,17 @@ class KVCacheSimulator:
         l3_done_ms = now_ms
         if l3_fetch_bytes > 0:
             # 2-hop physical L3 read path:
-            # Hop 1: Shared NVMe SSD -> Host DRAM (6 GB/s + 1.80 ms overhead)
+            # Hop 1: Shared NVMe SSD -> Host DRAM
             max_l3_dep_ms = max((self.blocks[k].ready_ms for k in l3_hit_keys), default=0.0)
             nvme_transfer_ms = cfg.l3_access_overhead_ms + (l3_fetch_bytes / cfg.l3_nvme_bw_bytes_per_s) * 1000.0
-            nvme_done_ms = self._nvme_bus.schedule(now_ms, max_l3_dep_ms, nvme_transfer_ms)
+            nvme_done_ms = self._nvme_bus.schedule(now_ms, max_l3_dep_ms, nvme_transfer_ms, source="l3_hop1")
 
-            # Hop 2: Host DRAM -> Full-Duplex PCIe Gen5 H2D -> GPU HBM (32 GB/s + 0.35 ms overhead)
+            # Hop 2: Host DRAM -> Full-Duplex PCIe H2D -> GPU HBM
             h2d_transfer_ms = cfg.l2_access_overhead_ms + (l3_fetch_bytes / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
-            l3_done_ms = self._pcie_h2d_bus.schedule(now_ms, nvme_done_ms, h2d_transfer_ms)
+            l3_done_ms, pf_extra_l3 = self._pcie_h2d_bus.schedule_with_attribution(
+                now_ms, nvme_done_ms, h2d_transfer_ms, source="l3_hop2", blocker_source="prefetch"
+            )
+            self.demand_stall_attributed_to_prefetch_ms += pf_extra_l3
 
             l3_stall_ms = max(
                 l3_done_ms - now_ms,
@@ -923,14 +1026,24 @@ class KVCacheSimulator:
 
         inflight_prefill_wait_ms = max(0.0, inflight_prefill_ready_ms - now_ms)
 
-        # 4. Prefill latency, TTFT, and per-block incremental decode completion timestamps (S1A-P1-B)
+        # 4. Prefill latency, optional chunked compute-transfer overlap, and per-block decode readiness
         matched_blocks = len(hit_keys)
         matched_prefix_tokens = min(event.prompt_tokens, matched_blocks * cfg.block_size_tokens)
         uncached_tokens = event.prompt_tokens - matched_prefix_tokens
-        prefill_ms = (uncached_tokens / cfg.prefill_tokens_per_s) * 1000.0
+        prefill_ms = (uncached_tokens / cfg.prefill_tokens_per_s) * 1000.0 * cfg.prefill_recompute_multiplier
         kv_ready_wait_ms = max(l2_stall_ms, l3_stall_ms, inflight_prefill_wait_ms)
-        prefill_done_ms = now_ms + kv_ready_wait_ms + prefill_ms
-        ttft_ms = cfg.base_decode_step_ms + kv_ready_wait_ms + prefill_ms
+        if cfg.chunked_prefill_overlap and kv_ready_wait_ms > 0.0 and prefill_ms > 0.0:
+            chunk_blks = min(len(recompute_keys), max(1, 256 // cfg.block_size_tokens))
+            first_chunk_prefill = min(prefill_ms, cfg.block_recompute_ms(chunk_blks))
+            first_blk_kv = min(
+                kv_ready_wait_ms,
+                cfg.block_l3_fetch_ms(1) if l3_fetch_bytes > 0 else cfg.block_l2_fetch_ms(1),
+            )
+            exec_span_ms = max(kv_ready_wait_ms + first_chunk_prefill, first_blk_kv + prefill_ms)
+        else:
+            exec_span_ms = kv_ready_wait_ms + prefill_ms
+        prefill_done_ms = now_ms + exec_span_ms
+        ttft_ms = cfg.engine_overhead_ms + cfg.base_decode_step_ms + exec_span_ms
         effective_out_tokens = event.output_tokens if event.output_tokens > 0 else len(output_keys) * cfg.block_size_tokens
         output_ready_by_key: dict[str, float] = {}
         for out_idx, out_k in enumerate(output_keys):
@@ -957,14 +1070,31 @@ class KVCacheSimulator:
         for rec in seq_records:
             rec.ref_count += 1
 
+        # Track non-tool session L1 hit rate & shed-reuse recomputation side-effect metrics
+        is_tool_sess = event.session_id in self._tool_sessions
+        if not is_tool_sess:
+            self._non_pinned_l1_hit_blocks += len(l1_hit_keys)
+            self._non_pinned_prompt_blocks += len(prompt_keys)
+        for rk in recompute_keys:
+            if rk in self._shed_keys:
+                self.shed_reuse_recompute_bytes += bpb
+
+        # Update online request/output EWMA for dynamic L1 decode/prefill reserve
+        req_len = float(len(all_seq_keys))
+        out_len = float(max(1, len(output_keys)))
+        self._ewma_req_blocks = req_len if self._ewma_req_blocks == 0.0 else 0.85 * self._ewma_req_blocks + 0.15 * req_len
+        self._ewma_out_blocks = out_len if self._ewma_out_blocks == 0.0 else 0.85 * self._ewma_out_blocks + 0.15 * out_len
+
         try:
             # Touch L1 hits and promote L2/L3 hits in causal prefix order (updating unified ready_ms)
+            reloaded_tier: str | None = None
             for k in hit_keys:
                 rec = self.blocks[k]
                 if rec.tier == "L1":
                     self.policy.on_hit("L1", k, now_ms)
                 elif rec.tier in ("L2", "L3"):
                     old_tier = rec.tier
+                    reloaded_tier = "L3" if (old_tier == "L3" or reloaded_tier == "L3") else "L2"
                     self._remove_from_tier(old_tier, k)
                     self._ensure_tier_space("L1", now_ms)
                     self._insert_into_tier("L1", k, now_ms, is_promotion=True)
@@ -974,6 +1104,8 @@ class KVCacheSimulator:
                     else:
                         rec.ready_ms = l3_done_ms
                         rec.ready_source = "l3_promote"
+            if reloaded_tier is not None:
+                self.policy.on_step_reloaded(reloaded_tier, now_ms, is_tool_session=is_tool_sess)
 
             # Materialize recomputed prompt suffix + generated output KV blocks into L1 with exact ready_ms
             output_key_set = set(output_keys)
@@ -983,6 +1115,7 @@ class KVCacheSimulator:
                     if rec.prefetched_unconsumed:
                         self.wasted_prefetch_bytes += bpb
                         rec.prefetched_unconsumed = False
+                        self.policy.on_prefetch_outcome(consumed=False)
                     self.policy.on_hit("L1", k, now_ms)
                 else:
                     self._ensure_tier_space("L1", now_ms)
@@ -1020,6 +1153,8 @@ class KVCacheSimulator:
         finally:
             for rec in seq_records:
                 rec.ref_count -= 1
+
+        self.policy.on_step_end(now_ms)
 
         return StepRecord(
             event_id=event.event_id,
@@ -1089,7 +1224,7 @@ class KVCacheSimulator:
         if promoted:
             pf_bytes = len(promoted) * bpb
             dma_ms = cfg.l2_access_overhead_ms + (pf_bytes / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
-            pf_done_ms = self._pcie_h2d_bus.schedule(now_ms, max_pf_dep_ms, dma_ms)
+            pf_done_ms = self._pcie_h2d_bus.schedule(now_ms, max_pf_dep_ms, dma_ms, source="prefetch")
             self.l2_read_bytes += pf_bytes
             self.prefetch_bytes += pf_bytes
             for k in promoted:
@@ -1097,6 +1232,7 @@ class KVCacheSimulator:
                 rec.prefetched_unconsumed = True
                 rec.ready_ms = pf_done_ms
                 rec.ready_source = "prefetch"
+        self.policy.on_step_end(now_ms)
         return len(promoted)
 
     def _handle_branch_pruned(self, event: TraceEvent) -> int:
@@ -1129,9 +1265,11 @@ class KVCacheSimulator:
             old_tier = rec.tier
             self._remove_from_tier(old_tier, k)
             self._clear_l3_persisted(k)
+            self._shed_keys.add(k)
             if old_tier == "L1" and rec.prefetched_unconsumed:
                 self.wasted_prefetch_bytes += bpb
                 rec.prefetched_unconsumed = False
+                self.policy.on_prefetch_outcome(consumed=False)
             self.shed_bytes += bpb
             shed_count += 1
         return shed_count
@@ -1255,6 +1393,7 @@ class KVCacheSimulator:
         for idx, evt in enumerate(validated):
             last_ts = evt.timestamp_ms
             self._current_event_seq = idx
+            self.policy.on_tick(evt.timestamp_ms)
             self._step_evicted_l1_to_l2 = 0
             self._step_evicted_l2_to_l3 = 0
             step_l1_hit = 0
@@ -1296,6 +1435,7 @@ class KVCacheSimulator:
                 step_l3_stall = step.l3_stall_ms
                 step_prefill = step.prefill_ms
             elif evt.event_type == "TOOL_CALL_EMIT":
+                self._tool_sessions.add(evt.session_id)
                 prefix_keys = self._resolve_event_prefix_keys(evt)
                 self.policy.on_tool_call_emit(evt, prefix_keys, evt.timestamp_ms)
             elif evt.event_type == "PREFETCH_HINT":
@@ -1355,8 +1495,10 @@ class KVCacheSimulator:
             if rec.prefetched_unconsumed:
                 self.wasted_prefetch_bytes += bpb
                 rec.prefetched_unconsumed = False
+                self.policy.on_prefetch_outcome(consumed=False)
 
-        # Always run final deep invariant verification at end of simulation
+        # Always run final tick & deep invariant verification at end of simulation
+        self.policy.on_tick(last_ts)
         self.verify_invariants(last_ts, deep=True)
 
         ttfts = [s.ttft_ms for s in steps]
@@ -1409,6 +1551,16 @@ class KVCacheSimulator:
             peak_l3_used_bytes=self.peak_l3_used_bytes,
             peak_l1_pinned_bytes=self.peak_l1_pinned_bytes,
             invariants_verified=True,
+            non_pinned_l1_hit_rate=(
+                self._non_pinned_l1_hit_blocks / self._non_pinned_prompt_blocks
+                if self._non_pinned_prompt_blocks > 0
+                else 0.0
+            ),
+            non_pinned_prompt_blocks=self._non_pinned_prompt_blocks,
+            live_evictions=self.live_evictions,
+            demand_stall_attributed_to_prefetch_ms=self.demand_stall_attributed_to_prefetch_ms,
+            shed_reuse_recompute_bytes=self.shed_reuse_recompute_bytes,
+            policy_diagnostics=self.policy.policy_diagnostics(last_ts),
             steps=steps,
             timeline=timeline,
         )
