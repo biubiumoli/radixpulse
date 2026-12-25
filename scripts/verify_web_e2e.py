@@ -128,6 +128,7 @@ def run_edge_case_regressions(browser, url: str) -> dict[str, str]:
     p1.route("**/data/benchmark_summary.json*", mutate_sanity)
     p1.goto(url, wait_until="networkidle", timeout=30000)
     p1.wait_for_function("() => window.RadixPulseApp && window.RadixPulseApp.getSnapshot().loaded === true")
+    p1.evaluate("() => { window.RadixPulseApp.setTab('ledger'); window.RadixPulseApp.setLedgerSubtab('robustness'); }")
     sanity_pill = p1.locator("#meta-sanity-val").inner_text()
     sanity_table = p1.locator("#sanity-tbody").inner_text()
     sanity_desc = p1.locator("#sanity-desc").inner_text()
@@ -159,7 +160,7 @@ def run_edge_case_regressions(browser, url: str) -> dict[str, str]:
     p2.route("**/data/replay_snapshots.json*", mutate_replay)
     p2.goto(url, wait_until="networkidle", timeout=30000)
     p2.wait_for_function("() => window.RadixPulseApp && window.RadixPulseApp.getSnapshot().loaded === true")
-    p2.evaluate("() => { window.RadixPulseApp.setPlaying(false); window.RadixPulseApp.setFrame(0); }")
+    p2.evaluate("() => { document.querySelector('.lanes-disclosure')?.setAttribute('open', ''); window.RadixPulseApp.setPlaying(false); window.RadixPulseApp.setFrame(0); }")
     time.sleep(0.1)
     rstats = p2.evaluate("() => window.RadixPulseApp.getLastRenderStats()")
     lane_p95s = p2.locator("#live-race-bars .lane-p95").all_inner_texts()
@@ -332,13 +333,33 @@ def verify_url(url: str, out_dir: pathlib.Path, prefix: str, fps_seconds: float)
         page.wait_for_function("() => window.RadixPulseApp && window.RadixPulseApp.getSnapshot().loaded === true")
         time.sleep(0.35)
 
-        # Verify dynamic header verification pills (no hardcoded counts or PASS!)
-        meta_tests = page.locator("#meta-tests-val").inner_text()
-        meta_runs = page.locator("#meta-runs-val").inner_text()
+        # Verify dynamic header sanity chip & dramatic non-0% initial landing frame
         meta_sanity = page.locator("#meta-sanity-val").inner_text()
-        assert "78/78 VERIFIED" in meta_tests, f"Unexpected header tests pill: {meta_tests!r}"
-        assert "60 + 5MC + 3P + 10N" in meta_runs, f"Unexpected header runs pill: {meta_runs!r}"
         assert "PASS · 0.00% Bias" in meta_sanity, f"Unexpected header sanity pill: {meta_sanity!r}"
+        initial_frame = page.evaluate("() => window.RadixPulseApp.getSnapshot().state.frameIndex")
+        assert initial_frame > 0, f"v4.0 Hero landed on dead 0.0% frame 0! initial_frame={initial_frame}"
+
+        # V4-01: Tab 1 Interactive Physics Sandbox L3 Inversion Alert + Auto-Bypass + A100 Reset
+        meter_cls_before = page.locator("#sb-meter-card").get_attribute("class") or ""
+        assert "meter-danger" in meter_cls_before, f"Expected initial RED L3 inversion alert on 7B pd-ssd, got {meter_cls_before!r}"
+        page.locator("#sb-bypass-toggle").click()
+        time.sleep(0.08)
+        meter_cls_after = page.locator("#sb-meter-card").get_attribute("class") or ""
+        assert "meter-safe" in meter_cls_after, f"Expected GREEN meter-safe after Auto-Bypass ON, got {meter_cls_after!r}"
+        page.locator("#btn-sb-reset-a100").click()
+        time.sleep(0.08)
+        assert "meter-danger" in (page.locator("#sb-meter-card").get_attribute("class") or ""), "Reset to A100 did not restore initial red L3 inversion state"
+
+        # V4-02: Tab 2 Real A100 Eviction + Calibration Card renders cleanly (incl. visual bars + disclosure tables)
+        page.evaluate("() => window.RadixPulseApp.setTab('realgpu')")
+        time.sleep(0.08)
+        assert page.locator("#gpu-evict-bars .vc-card").count() == 4, "Missing 4 visual comparison cards in Tab 2 Real A100 Eviction"
+        assert page.locator("#gpu-evict-tbody tr").count() == 2, "Missing 2 real A100 eviction rows"
+        assert page.locator("#gpu-cal-tbody tr").count() >= 3, "Missing real A100 calibration rows"
+
+        # Switch to Tab 3 Scope for KPI & Sweep assertions
+        page.evaluate("() => window.RadixPulseApp.setTab('scope')")
+        time.sleep(0.08)
 
         # Measure real continuous RAF FPS telemetry on Desktop 1440x900
         desktop_fps = measure_raf_fps(page, fps_seconds)
@@ -515,7 +536,7 @@ def verify_url(url: str, out_dir: pathlib.Path, prefix: str, fps_seconds: float)
         "overflow_mobile_px": overflow_mobile,
         "console_errors": len(console_errors),
         "page_errors": len(page_errors),
-        "header_pills": {"tests": meta_tests, "runs": meta_runs, "sanity": meta_sanity},
+        "header_pills": {"sanity": meta_sanity, "landing_frame": initial_frame},
         "modal_focus_and_key_isolation": "PASS (Shift+Tab, Tab, Escape, Space, ArrowRight verified)",
         "desktop_raf_telemetry": desktop_fps,
         "mobile_raf_telemetry": mobile_fps,

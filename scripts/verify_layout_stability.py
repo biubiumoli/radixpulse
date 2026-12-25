@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright 4-viewport zero-jitter, pixel-alignment, zero-clipping & visual-evidence verifier for RadixPulse v2.1."""
+"""Playwright 4-viewport zero-jitter, pixel-alignment, zero-clipping & visual-evidence verifier for RadixPulse v4.0."""
 
 from __future__ import annotations
 
@@ -49,6 +49,7 @@ JITTER_SELECTORS = [
     "#replay-clock",
     "#race-canvas-wrap",
     ".race-bars-strip",
+    ".workbench-nav",
     ".panel-head-scope",
     ".panel-signal-bar",
     "#timeline-svg-wrap",
@@ -89,6 +90,7 @@ def measure_boxes(page: Page, selectors: list[str]) -> dict[str, list[float]]:
             const el = document.querySelector(s);
             if (!el) continue;
             const b = el.getBoundingClientRect();
+            if (b.width === 0 && b.height === 0) continue;
             out[s] = [b.top + sy, b.left + sx, b.width, b.height];
           }
           document.querySelectorAll('#live-race-bars .race-lane').forEach((el, idx) => {
@@ -148,21 +150,16 @@ def check_alignment_and_clipping(page: Page, vw: int) -> dict[str, Any]:
 
           const fullWidthTargets = [
             ['top-bar', '.top-bar'],
+            ['hero-kpi-row', '.hero-kpi-row'],
             ['control-deck', '.control-deck'],
             ['race-viewport', '.race-viewport'],
-            ['band02-head', '.band-scope .band-head'],
-            ['band02-note', '.band-scope .band-note'],
-            ['scope-grid', '.scope-grid'],
-            ['band03-head', '.band-analysis .band-head'],
-            ['band03-note', '.band-analysis .band-note'],
-            ['analysis-grid', '.analysis-grid'],
-            ['band04-head', '.band-ledger .band-head'],
-            ['mooncake-strip', '.mooncake-strip'],
-            ['ablation-table-scroll', '.band-ledger > .table-scroll'],
-            ['robustness-block', '.robustness-block'],
-            ['gpu-cal-block', '.gpu-cal-block'],
-            ['v3-analytical-block', '.v3-analytical-block'],
-            ['sanity-block', '.sanity-block'],
+            ['workbench-nav', '.workbench-nav'],
+            ['sandbox-grid', '#panel-sandbox:not([hidden]) .sandbox-grid'],
+            ['gpu-evict-block', '#panel-realgpu:not([hidden]) #gpu-evict-block'],
+            ['gpu-cal-block', '#panel-realgpu:not([hidden]) #gpu-cal-block'],
+            ['scope-grid', '#panel-scope:not([hidden]) .scope-grid'],
+            ['analysis-grid', '#panel-scope:not([hidden]) .analysis-grid'],
+            ['mooncake-strip', '#panel-ledger:not([hidden]) #subpanel-ablation:not([hidden]) .mooncake-strip'],
             ['footer', '.console-footer'],
           ];
 
@@ -172,6 +169,7 @@ def check_alignment_and_clipping(page: Page, vw: int) -> dict[str, Any]:
             const el = document.querySelector(sel);
             if (!el) continue;
             const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
             const dL = Math.abs(r.left - innerLeft);
             const dR = Math.abs(r.right - innerRight);
             edgeAlignment[name] = {
@@ -182,41 +180,27 @@ def check_alignment_and_clipping(page: Page, vw: int) -> dict[str, Any]:
             maxEdgeErrorPx = Math.max(maxEdgeErrorPx, dL, dR);
           }
 
-          // Top & bottom column baseline alignment in Band 02 & Band 03 on desktop (> 1120px)
+          // Top & bottom column baseline alignment when Scope tab is visible on desktop (> 1120px)
           const baselineDiffs = {};
-          if (vw > 1120) {
-            const b2L = document.querySelector('.scope-grid .instrument-panel').getBoundingClientRect();
-            const b2R = document.querySelector('.scope-grid .telemetry-rail').getBoundingClientRect();
+          const scopeVisible = document.querySelector('#panel-scope:not([hidden])');
+          if (vw > 1120 && scopeVisible) {
+            const b2L = scopeVisible.querySelector('.scope-grid .instrument-panel').getBoundingClientRect();
+            const b2R = scopeVisible.querySelector('.scope-grid .telemetry-rail').getBoundingClientRect();
             baselineDiffs.band02_top_diff = Number(Math.abs(b2L.top - b2R.top).toFixed(2));
             baselineDiffs.band02_bottom_diff = Number(Math.abs(b2L.bottom - b2R.bottom).toFixed(2));
 
-            const b3L = document.querySelector('.analysis-grid .instrument-panel').getBoundingClientRect();
-            const b3R = document.querySelector('.analysis-grid .sweep-rail').getBoundingClientRect();
+            const b3L = scopeVisible.querySelector('.analysis-grid .instrument-panel').getBoundingClientRect();
+            const b3R = scopeVisible.querySelector('.analysis-grid .sweep-rail').getBoundingClientRect();
             baselineDiffs.band03_top_diff = Number(Math.abs(b3L.top - b3R.top).toFixed(2));
             baselineDiffs.band03_bottom_diff = Number(Math.abs(b3L.bottom - b3R.bottom).toFixed(2));
-
-            const filters = document.querySelector('.ledger-filters').getBoundingClientRect();
-            baselineDiffs.band04_filters_right_err = Number(Math.abs(filters.right - innerRight).toFixed(2));
           }
 
-          // Check Band 02 & Band 03 band-note is strictly below band-title-row and left-aligned
-          const bandHeadChecks = {};
-          for (const [label, sel] of [['band02', '.band-scope'], ['band03', '.band-analysis']]) {
-            const tr = document.querySelector(`${sel} .band-title-row`).getBoundingClientRect();
-            const nt = document.querySelector(`${sel} .band-note`).getBoundingClientRect();
-            bandHeadChecks[label] = {
-              note_below_title: nt.top >= tr.bottom - 1,
-              left_aligned_err: Number(Math.abs(nt.left - tr.left).toFixed(2)),
-              note_right_within_shell: nt.right <= innerRight + 0.5,
-            };
-          }
-
-          // Check clipping / horizontal overflow on text & UI containers
+          // Check clipping / horizontal overflow on visible text & UI containers
           const clipped = [];
           const checkSels = [
-            '.band-head', '.band-note', '.vh-title', '#evt-badge', '#evt-session', '#replay-clock',
+            '.band-head', '.band-note', '.hero-kpi-card', '.vh-title', '#evt-badge', '#evt-session', '#replay-clock',
             '.panel-head', '#evt-ttft', '#bar-step-text', '.mc-cell', '.mc-pol', '.mc-val', '.mc-sub',
-            '.lane-p95', '.lane-meta', '.ledger-filters', '.top-bar', '.console-select',
+            '.lane-p95', '.lane-meta', '.top-bar', '.console-select', '.inversion-meter', '.sb-card',
           ];
           const measureCanvas = document.createElement('canvas');
           const mCtx = measureCanvas.getContext('2d');
@@ -258,7 +242,6 @@ def check_alignment_and_clipping(page: Page, vw: int) -> dict[str, Any]:
             maxEdgeErrorPx: Number(maxEdgeErrorPx.toFixed(2)),
             edgeAlignment,
             baselineDiffs,
-            bandHeadChecks,
             clippedCount: clipped.length,
             clipped,
           };
@@ -289,7 +272,14 @@ def verify_viewport(
     page.wait_for_function("() => window.RadixPulseApp && window.RadixPulseApp.getSnapshot().loaded === true")
     time.sleep(0.25)
 
+    # Confirm landing frame is non-0% dramatic crisis divergence!
+    landing_frame_idx = page.evaluate("() => window.RadixPulseApp.getSnapshot().state.frameIndex")
+
     evt_info = find_event_frames(page)
+
+    # Switch to Scope tab during jitter testing so BOTH Hero AND Scope/Pareto boxes are measured together!
+    page.evaluate("() => window.RadixPulseApp.setTab('scope')")
+    time.sleep(0.1)
 
     # 1) Measure jitter during LIVE auto-playback (continuous RAF)
     page.evaluate("() => { window.RadixPulseApp.setSpeed(2); window.RadixPulseApp.setPlaying(true); }")
@@ -298,7 +288,7 @@ def verify_viewport(
         live_samples.append(measure_boxes(page, JITTER_SELECTORS))
         time.sleep(0.08)
 
-    # 2) Measure jitter across ALL 150 frames in default scenario (mixed_production_diurnal)
+    # 2) Measure jitter across ALL 150 frames in default scenario
     page.evaluate("() => window.RadixPulseApp.setPlaying(false)")
     step_samples: list[dict[str, list[float]]] = []
     seen_event_types: set[str] = set()
@@ -308,14 +298,14 @@ def verify_viewport(
         seen_event_types.add(et)
         step_samples.append(measure_boxes(page, JITTER_SELECTORS))
 
-    # Also test hovering every Pareto point (zero .panel-foot jump!)
+    # Hover every Pareto point (zero .panel-foot jump!)
     pareto_samples: list[dict[str, list[float]]] = []
     pareto_pts = page.locator("#pareto-svg .pareto-pt")
     for idx in range(pareto_pts.count()):
         pareto_pts.nth(idx).locator("circle").last.hover()
-        pareto_samples.append(measure_boxes(page, [".panel-foot", ".analysis-grid", ".band-ledger"]))
+        pareto_samples.append(measure_boxes(page, [".panel-foot", ".analysis-grid"]))
 
-    # Also check play/pause & speed button toggles don't shift transport scrubber
+    # Play/pause & speed button toggles must not shift transport scrubber
     scrubber_samples: list[dict[str, list[float]]] = []
     for _ in range(4):
         scrubber_samples.append(measure_boxes(page, [".scrubber-container", ".transport-row"]))
@@ -379,117 +369,118 @@ def verify_viewport(
 
     all_frame_samples = live_samples + step_samples
     max_frame_drift, frame_drifts = compute_max_drift(all_frame_samples)
-    max_pareto_drift, pareto_drifts = compute_max_drift(pareto_samples)
-    max_transport_drift, transport_drifts = compute_max_drift(scrubber_samples)
+    max_pareto_drift, _ = compute_max_drift(pareto_samples)
+    max_transport_drift, _ = compute_max_drift(scrubber_samples)
 
-    # Check alignment & clipping on both a TTFT frame and a SHED frame (ZH) AND in EN!
-    page.evaluate(f"() => window.RadixPulseApp.setFrame({evt_info['ttftFrame']})")
-    align_ttft_zh = check_alignment_and_clipping(page, vw)
-    page.evaluate(f"() => window.RadixPulseApp.setFrame({evt_info['shedFrame']})")
-    align_shed_zh = check_alignment_and_clipping(page, vw)
+    # Check alignment & clipping across ALL 4 tabs in ZH + EN!
+    tab_checks_zh: dict[str, Any] = {}
+    for tk in ("sandbox", "realgpu", "scope", "ledger"):
+        page.evaluate(f"() => {{ window.RadixPulseApp.setTab('{tk}'); window.RadixPulseApp.setFrame({evt_info['ttftFrame']}); }}")
+        time.sleep(0.06)
+        tab_checks_zh[tk] = check_alignment_and_clipping(page, vw)
 
-    # Test EN mode alignment & zero clipping + 30-frame EN jitter check
+    # EN mode jitter & alignment across default Sandbox + Scope
     page.locator("#btn-lang-toggle").click()
-    time.sleep(0.1)
+    time.sleep(0.08)
+    page.evaluate("() => window.RadixPulseApp.setTab('scope')")
     en_samples = []
     for fi in range(0, evt_info["total"], 5):
         page.evaluate(f"() => window.RadixPulseApp.setFrame({fi})")
         en_samples.append(measure_boxes(page, JITTER_SELECTORS))
     max_en_drift, _ = compute_max_drift(en_samples)
-    page.evaluate(f"() => window.RadixPulseApp.setFrame({evt_info['ttftFrame']})")
-    align_ttft_en = check_alignment_and_clipping(page, vw)
+    align_scope_en = check_alignment_and_clipping(page, vw)
+    page.evaluate("() => window.RadixPulseApp.setTab('sandbox')")
+    align_sandbox_en = check_alignment_and_clipping(page, vw)
 
     # Switch back to ZH for screenshots
     page.locator("#btn-lang-toggle").click()
-    time.sleep(0.1)
+    time.sleep(0.08)
 
     shots: dict[str, str] = {}
     if capture_shots:
         shot_dir = out_dir
         shot_dir.mkdir(parents=True, exist_ok=True)
-        # Settle frame on TTFT frame for Hero & Band 02 TTFT screenshot
+        # Restore dramatic crisis landing frame for Hero capture
         page.evaluate(f"""() => {{
           window.RadixPulseApp.setPlaying(false);
-          window.RadixPulseApp.setFrame({evt_info['ttftFrame']});
+          window.RadixPulseApp.setTab('sandbox');
+          window.RadixPulseApp.resetSandboxA100();
+          window.RadixPulseApp.setFrame({landing_frame_idx});
           for (let i = 0; i < 6; i++) window.RadixPulseApp.stepVisualClock(33.333);
           document.activeElement && document.activeElement.blur();
           window.scrollTo(0, 0);
         }}""")
         time.sleep(0.12)
 
-        if vw in (1440, 1280):
-            p_b1 = shot_dir / f"{prefix}_{label}_band01_hero.png"
-            page.screenshot(path=str(p_b1), full_page=False)
-            shots["band01_hero"] = str(p_b1)
+        if vw == 1440:
+            p_hero = shot_dir / f"{prefix}_{label}_01_hero_fold.png"
+            page.screenshot(path=str(p_hero), full_page=False)
+            shots["hero_fold"] = str(p_hero)
 
-            # Scroll Band 02 cleanly to top
-            b2_y = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('.band-scope').getBoundingClientRect().top + window.scrollY - 8))")
-            page.evaluate(f"() => window.scrollTo(0, {b2_y})")
+            # Tab 1: Sandbox Red L3 Inversion Alert
+            sb_y = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('#workbench-tabs').getBoundingClientRect().top + window.scrollY - 8))")
+            page.evaluate(f"() => window.scrollTo(0, {sb_y})")
             time.sleep(0.12)
-            p_b2_ttft = shot_dir / f"{prefix}_{label}_band02_ttft.png"
-            page.screenshot(path=str(p_b2_ttft), full_page=False)
-            shots["band02_ttft"] = str(p_b2_ttft)
+            p_sb_red = shot_dir / f"{prefix}_{label}_02_tab1_sandbox_red.png"
+            page.screenshot(path=str(p_sb_red), full_page=False)
+            shots["tab1_sandbox_red"] = str(p_sb_red)
 
-            # Switch to SHED frame at the EXACT SAME scroll position for visual A/B proof
-            page.evaluate(f"""() => {{
-              window.RadixPulseApp.setFrame({evt_info['shedFrame']});
-              for (let i = 0; i < 4; i++) window.RadixPulseApp.stepVisualClock(33.333);
-            }}""")
+            # Tab 1: Sandbox Auto-Bypass ON (Green Safe)
+            page.evaluate("() => window.RadixPulseApp.setSandbox({ autoBypassL3: true })")
             time.sleep(0.12)
-            p_b2_shed = shot_dir / f"{prefix}_{label}_band02_shed.png"
-            page.screenshot(path=str(p_b2_shed), full_page=False)
-            shots["band02_shed"] = str(p_b2_shed)
+            p_sb_on = shot_dir / f"{prefix}_{label}_03_tab1_sandbox_bypass.png"
+            page.screenshot(path=str(p_sb_on), full_page=False)
+            shots["tab1_sandbox_bypass"] = str(p_sb_on)
+            page.evaluate("() => window.RadixPulseApp.resetSandboxA100()")
 
-            # Band 03 Pareto + Sweep
-            b3_y = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('.band-analysis').getBoundingClientRect().top + window.scrollY - 8))")
-            page.evaluate(f"() => window.scrollTo(0, {b3_y})")
+            # Tab 2: Real A100 + vLLM Eviction & Calibration Proof
+            page.evaluate(f"() => {{ window.RadixPulseApp.setTab('realgpu'); window.scrollTo(0, {sb_y}); }}")
             time.sleep(0.12)
-            p_b3 = shot_dir / f"{prefix}_{label}_band03_pareto.png"
-            page.screenshot(path=str(p_b3), full_page=False)
-            shots["band03_pareto"] = str(p_b3)
+            p_gpu = shot_dir / f"{prefix}_{label}_04_tab2_realgpu.png"
+            page.screenshot(path=str(p_gpu), full_page=False)
+            shots["tab2_realgpu"] = str(p_gpu)
 
-            # Band 04 Mooncake + Ledger
-            b4_y = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('.band-ledger').getBoundingClientRect().top + window.scrollY - 8))")
-            page.evaluate(f"() => window.scrollTo(0, {b4_y})")
+            # Tab 3: Synchronized Oscilloscope + Pareto/Sweep
+            page.evaluate(f"() => {{ window.RadixPulseApp.setTab('scope'); window.scrollTo(0, {sb_y}); }}")
             time.sleep(0.12)
-            p_b4 = shot_dir / f"{prefix}_{label}_band04_ledger.png"
-            page.screenshot(path=str(p_b4), full_page=False)
-            shots["band04_ledger"] = str(p_b4)
+            p_scope = shot_dir / f"{prefix}_{label}_05_tab3_scope.png"
+            page.screenshot(path=str(p_scope), full_page=False)
+            shots["tab3_scope"] = str(p_scope)
 
-            page.evaluate(f"() => {{ window.RadixPulseApp.setFrame({evt_info['ttftFrame']}); window.scrollTo(0, 0); }}")
-            time.sleep(0.1)
-            p_full = shot_dir / f"{prefix}_{label}_full.png"
-            page.screenshot(path=str(p_full), full_page=True)
-            shots["full"] = str(p_full)
-        else:
-            p_fold = shot_dir / f"{prefix}_{label}_fold.png"
+            # Tab 4: On-Demand Ledger (Cost Trade-off subtab)
+            page.evaluate(f"() => {{ window.RadixPulseApp.setTab('ledger'); window.RadixPulseApp.setLedgerSubtab('cost'); window.scrollTo(0, {sb_y}); }}")
+            time.sleep(0.12)
+            p_ledger = shot_dir / f"{prefix}_{label}_06_tab4_ledger.png"
+            page.screenshot(path=str(p_ledger), full_page=False)
+            shots["tab4_ledger"] = str(p_ledger)
+        elif vw == 375:
+            p_fold = shot_dir / f"{prefix}_{label}_01_mobile_fold.png"
             page.screenshot(path=str(p_fold), full_page=False)
-            shots["fold"] = str(p_fold)
+            shots["mobile_fold"] = str(p_fold)
 
-            b2_y = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('.band-scope').getBoundingClientRect().top + window.scrollY - 8))")
-            page.evaluate(f"() => window.scrollTo(0, {b2_y})")
-            time.sleep(0.1)
-            p_b2 = shot_dir / f"{prefix}_{label}_band02.png"
-            page.screenshot(path=str(p_b2), full_page=False)
-            shots["band02"] = str(p_b2)
+            sb_y = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('#workbench-tabs').getBoundingClientRect().top + window.scrollY - 6))")
+            page.evaluate(f"() => window.scrollTo(0, {sb_y})")
+            time.sleep(0.12)
+            p_sb = shot_dir / f"{prefix}_{label}_02_mobile_sandbox.png"
+            page.screenshot(path=str(p_sb), full_page=False)
+            shots["mobile_sandbox"] = str(p_sb)
 
     ctx.close()
 
     return {
         "viewport": label,
+        "landing_frame_idx": landing_frame_idx,
         "frames_sampled": len(all_frame_samples),
         "event_types_covered": sorted(seen_event_types),
-        "ttft_frame_idx": evt_info["ttftFrame"],
-        "shed_frame_idx": evt_info["shedFrame"],
         "max_frame_drift_px": max_frame_drift,
         "max_en_frame_drift_px": max_en_drift,
         "max_pareto_hover_drift_px": max_pareto_drift,
         "max_transport_toggle_drift_px": max_transport_drift,
         "pareto_label_overlaps": pareto_label_overlaps,
         "frame_drifts_nonzero": {k: v for k, v in frame_drifts.items() if v["max"] > 0.0},
-        "align_ttft_zh": align_ttft_zh,
-        "align_shed_zh": align_shed_zh,
-        "align_ttft_en": align_ttft_en,
+        "tab_checks_zh": tab_checks_zh,
+        "align_scope_en": align_scope_en,
+        "align_sandbox_en": align_sandbox_en,
         "console_errors": console_errors,
         "page_errors": page_errors,
         "screenshots": shots,
@@ -500,7 +491,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", type=str, default=None)
     parser.add_argument("--web-dir", type=pathlib.Path, default=pathlib.Path("web"))
-    parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("../qc_evidence/layout_fix"))
+    parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("../qc_evidence/v4_release"))
     parser.add_argument("--prefix", type=str, default="local")
     parser.add_argument("--no-shots", action="store_true")
     args = parser.parse_args()
@@ -525,9 +516,10 @@ def main() -> int:
                 res = verify_viewport(browser, target, label, vw, vh, args.out_dir.resolve(), args.prefix, not args.no_shots)
                 results["viewports"][label] = res
 
-                # Hard Gate checks
                 if res["console_errors"] or res["page_errors"]:
                     failures.append(f"[{label}] errors: console={res['console_errors']} page={res['page_errors']}")
+                if res["landing_frame_idx"] <= 0:
+                    failures.append(f"[{label}] Dead 0.0% landing frame! landing_frame_idx={res['landing_frame_idx']}")
                 if res["max_frame_drift_px"] > 0.5:
                     failures.append(f"[{label}] ZH frame drift {res['max_frame_drift_px']}px > 0.5px: {res['frame_drifts_nonzero']}")
                 if res["max_en_frame_drift_px"] > 0.5:
@@ -539,27 +531,31 @@ def main() -> int:
                 if res.get("pareto_label_overlaps"):
                     failures.append(f"[{label}] Pareto label overlaps: {res['pareto_label_overlaps']}")
 
-                for tag, al in [("ZH_TTFT", res["align_ttft_zh"]), ("ZH_SHED", res["align_shed_zh"]), ("EN_TTFT", res["align_ttft_en"])]:
+                all_checks = [(f"ZH_{tk}", al) for tk, al in res["tab_checks_zh"].items()] + [
+                    ("EN_scope", res["align_scope_en"]),
+                    ("EN_sandbox", res["align_sandbox_en"]),
+                ]
+                max_edge = 0.0
+                max_ov = 0
+                tot_clip = 0
+                for tag, al in all_checks:
+                    max_edge = max(max_edge, al["maxEdgeErrorPx"])
+                    max_ov = max(max_ov, al["docOverflowPx"])
+                    tot_clip += al["clippedCount"]
                     if al["docOverflowPx"] > 0:
                         failures.append(f"[{label}/{tag}] docOverflow={al['docOverflowPx']}px")
                     if al["maxEdgeErrorPx"] > 1.0:
                         failures.append(f"[{label}/{tag}] maxEdgeError={al['maxEdgeErrorPx']}px: {al['edgeAlignment']}")
                     if al["clippedCount"] > 0:
                         failures.append(f"[{label}/{tag}] clipped={al['clipped']}")
-                    for bname, bc in al["bandHeadChecks"].items():
-                        if not bc["note_below_title"] or bc["left_aligned_err"] > 1.0 or not bc["note_right_within_shell"]:
-                            failures.append(f"[{label}/{tag}] bandHeadCheck {bname}: {bc}")
                     for bk, bv in al["baselineDiffs"].items():
                         if bv > 1.0:
                             failures.append(f"[{label}/{tag}] baseline {bk}={bv}px > 1.0px")
 
                 print(
-                    f"[{label}] frames={res['frames_sampled']} max_drift_zh={res['max_frame_drift_px']}px "
-                    f"max_drift_en={res['max_en_frame_drift_px']}px pareto_hover={res['max_pareto_hover_drift_px']}px "
-                    f"edge_err={res['align_ttft_zh']['maxEdgeErrorPx']}px "
-                    f"overflow={res['align_ttft_zh']['docOverflowPx']}px "
-                    f"clipped_zh={res['align_ttft_zh']['clippedCount']} clipped_en={res['align_ttft_en']['clippedCount']} "
-                    f"baselines={res['align_ttft_zh']['baselineDiffs']}"
+                    f"[{label}] landing_frame={res['landing_frame_idx']} frames={res['frames_sampled']} "
+                    f"max_drift_zh={res['max_frame_drift_px']}px max_drift_en={res['max_en_frame_drift_px']}px "
+                    f"edge_err={max_edge}px overflow={max_ov}px clipped={tot_clip}"
                 )
             browser.close()
 

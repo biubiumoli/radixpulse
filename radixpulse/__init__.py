@@ -50,8 +50,15 @@ from .simulator import (
     simulate_trace,
 )
 from .traces import generate_all_traces, generate_regime_trace, write_all_traces
+from .vllm_evictor import (
+    InstrumentedEvictorWrapper,
+    PhaseGuardEvictor,
+    compute_vllm_block_hashes,
+    locate_gpu_prefix_allocator,
+    patch_vllm_make_evictor,
+)
 
-__version__ = "3.0.1"
+__version__ = "4.0.0"
 
 __all__ = [
     "ALL_REGIMES",
@@ -61,6 +68,7 @@ __all__ = [
     "FIFOPolicy",
     "GIB",
     "HardwareConfig",
+    "InstrumentedEvictorWrapper",
     "KVCacheSimulator",
     "LFUPolicy",
     "LRUPolicy",
@@ -69,6 +77,7 @@ __all__ = [
     "PATHOLOGICAL_REGIME",
     "POLICY_NAMES",
     "PRODUCTION_REGIMES",
+    "PhaseGuardEvictor",
     "PhaseGuardKVPolicy",
     "QWEN25_7B_KV_BYTES_PER_TOKEN",
     "RadixLRUPolicy",
@@ -83,6 +92,7 @@ __all__ = [
     "__version__",
     "apply_signal_imperfections",
     "compute_prefix_keys",
+    "compute_vllm_block_hashes",
     "create_policy",
     "detect_and_load_trace",
     "export_mooncake_jsonl",
@@ -93,7 +103,9 @@ __all__ = [
     "load_mooncake_jsonl",
     "load_mooncake_jsonl_with_metadata",
     "load_trace_jsonl",
+    "locate_gpu_prefix_allocator",
     "make_model_hardware_config",
+    "patch_vllm_make_evictor",
     "run_benchmark_suite",
     "save_trace_jsonl",
     "simulate_trace",

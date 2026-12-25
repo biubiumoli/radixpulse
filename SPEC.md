@@ -1,6 +1,6 @@
 # RadixPulse Technical Specification (`SPEC.md`)
 
-**Version**: 3.0.1 (Analytical Adaptive `PhaseGuard-KV v3` Eliminating Static Capacity/Duration Magic Constants, Cross-Model Generalization, Honest Side-Effect Attribution, Real NVIDIA A100-40GB Calibration & L3 Compute-vs-Fetch Crossover)  
+**Version**: 4.0.0 (Live `vLLM 0.6.3.post1` `PhaseGuardEvictor` Module + Real NVIDIA A100-40GB 100% KV-Pool Saturation Eviction Proof, Analytical Adaptive `PhaseGuard-KV`, Cross-Model Generalization, Honest Side-Effect Attribution, & Redesigned 4-Tab Interactive Physics Workbench)  
 **License**: Apache-2.0  
 **Runtime Dependencies**: Python 3.11+ standard library only for the `radixpulse` package (`pytest` for unit tests; `playwright` optional for frontend verification scripts in `scripts/`).
 
@@ -71,10 +71,12 @@ Every simulation run now exports:
 2. **30 Cross-Model & Cross-Agent Generalization Invocations (`10` summary rows)**: `10` model/agent/storage cells × `3` policies (`RadixLRU`, `S3FIFO-Prefix`, `PhaseGuard-KV v3`) across `32B`, `7B`, and `MLA`.
 3. **81 Offline Pareto Grid Invocations (`81` grid records)**: `3` regimes × `27` static `(pin_ratio, prefetch_ratio, pin_mult)` combinations proving adaptive `PhaseGuard-KV v3` stays within `+0.00 / +0.93 / +3.35 ms` of the best static oracle.
 4. **10 Chunked Prefill Overlap Invocations (`5` comparison rows)**: `5` regimes × `2` policies (`RadixLRU` vs `PhaseGuard-KV v3`).
-5. **Verification Suite (`tests/test_radixpulse.py`, `101` Tests)**:
-   - Unit & per-step invariant suite: `pytest -ra -m "not slow" tests/test_radixpulse.py` (`100 / 100 PASS`, ~5 min).
-   - Full suite (incl. `@pytest.mark.slow` `test_cli_benchmark_end_to_end_and_output_schemas`): `pytest -ra tests/test_radixpulse.py` (`101 / 101 PASS`, ~11 min).
-6. **Out-of-the-Box Real A100 Calibration Reproduction**: `python3 scripts/calibrate_real_gpu.py --input results/raw/real_gpu_calibration_v4_raw.json`.
+5. **Verification Suite (`tests/test_radixpulse.py`, `116` Tests)**:
+   - Unit, per-step invariant & `vLLM` evictor suite: `pytest -ra -m "not slow" tests/test_radixpulse.py` (`115 / 115 PASS`, ~5 min, including 15 dedicated `PhaseGuardEvictor` contract, state-machine invariant & local 3-stage victim-replay tests).
+   - Full suite (incl. `@pytest.mark.slow` `test_cli_benchmark_end_to_end_and_output_schemas`): `pytest -ra tests/test_radixpulse.py` (`116 / 116 PASS`, ~11 min).
+6. **Real NVIDIA A100-40GB Evidence & Reproduction**:
+   - Hardware calibration out-of-the-box: `python3 scripts/calibrate_real_gpu.py --input results/raw/real_gpu_calibration_v4_raw.json`.
+   - Live `vLLM 0.6.3.post1` 100% KV-pool eviction proof: `radixpulse/vllm_evictor.py`, `scripts/real_gpu_eviction_runner.py`, `results/raw/real_gpu_eviction_v4_raw.json`, `results/real_gpu_eviction.json` (balanced 4-run A100 proof: `Stock LRUEvictor` `1,200/1,200` agent blocks evicted, `0.00%` hit, `188.3 ms` resume P95 vs `PhaseGuardEvictor` `0/1,200` evicted, `22.66%` exact hit, `51.7 ms` resume P95 `-72.52%`, filler P95 `-2.68%`).
 
-### `v3.0.1` Specification Consistency Notes
-Aligned MLA profile documentation (`69,120 B/tok`, `67.5 KiB/tok`, `1,080 KiB/block`, `16,000 tok/s`, `1.65x` multiplier, `0.670 GB/s` L3 crossover) to `schema.py`, packaged raw A100 trace JSON under `results/raw/`, distinguished `199` simulation invocations from `174` JSON summary records, and registered the `@pytest.mark.slow` marker for the end-to-end CLI benchmark test.
+### `v4.0.0` Product & Real-GPU Proof Notes
+Added pure-Python `radixpulse/vllm_evictor.py` implementing the exact 6-method `vLLM 0.6.3.post1` `evictor_v2.Evictor` contract with pre-boot `make_evictor` injection, validated head-to-head on real Vertex AI Spot NVIDIA A100-40GB under 100% constrained KV-pool saturation (`num_gpu_blocks_override=2048` = `1.750 GiB`, `-72.52%` agent-resume P95, `-76.78%` P50, `+22.66 pp` exact prefix hit rate, zero filler penalty), and redesigned `web/` into a 4-tab progressive-disclosure interactive physics workbench (`RSI-UX-01`) with live L3 inversion dual-curve sandbox and dramatic crisis-first landing frame.

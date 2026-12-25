@@ -2148,6 +2148,422 @@ def test_v3_live_reader_fanout_density_decays_to_zero_without_magic_caps() -> No
     assert td_after_parent[0] == 0.0
 
 
+# ---------------------------------------------------------------------------
+# 13. v4.0 vLLM 0.6.3.post1 Evictor Contract, Invariants & Local Victim Replay
+# ---------------------------------------------------------------------------
+
+
+class _ReferenceStockLRUEvictor:
+    """Pure-Python replica of vLLM 0.6.3.post1 evictor_v2.LRUEvictor for local replay proof."""
+
+    def __init__(self) -> None:
+        self.free_table: dict[int, tuple[int, int, float]] = {}
+
+    def __contains__(self, block_id: int) -> bool:
+        return block_id in self.free_table
+
+    @property
+    def num_blocks(self) -> int:
+        return len(self.free_table)
+
+    def add(self, block_id: int, content_hash: int, num_hashed_tokens: int, last_accessed: float) -> None:
+        self.free_table[block_id] = (int(content_hash), int(num_hashed_tokens), float(last_accessed))
+
+    def update(self, block_id: int, last_accessed: float) -> None:
+        if block_id in self.free_table:
+            h, nt, _ = self.free_table[block_id]
+            self.free_table[block_id] = (h, nt, float(last_accessed))
+
+    def remove(self, block_id: int) -> None:
+        if block_id not in self.free_table:
+            raise ValueError(f"Attempting to remove block {block_id} that is not in evictor")
+        del self.free_table[block_id]
+
+    def evict(self) -> tuple[int, int]:
+        if not self.free_table:
+            raise ValueError("No usable cache memory left")
+        # Matches vLLM evictor_v2.LRUEvictor: oldest last_accessed, deepest leaf (-num_hashed_tokens) tie-break
+        best_bid = min(
+            self.free_table,
+            key=lambda bid: (self.free_table[bid][2], -self.free_table[bid][1], bid),
+        )
+        chash = self.free_table.pop(best_bid)[0]
+        return best_bid, chash
+
+
+def _assert_evictor_invariants(ev) -> None:
+    """Verify all 4 PhaseGuardEvictor state-machine invariants."""
+    assert ev.num_blocks == len(ev._unprotected) + len(ev._protected)
+    assert set(ev._unprotected).isdisjoint(set(ev._protected))
+    assert len(ev._protected) <= ev.max_protected_blocks
+    for bid in ev._unprotected:
+        assert bid in ev
+    for bid in ev._protected:
+        assert bid in ev
+
+
+def test_v4_evictor_6_method_vllm_v2_contract_and_error_semantics() -> None:
+    """Verify exact 6-method evictor_v2 contract and exact ValueError error messages."""
+    from radixpulse import PhaseGuardEvictor
+
+    with pytest.raises(ValueError):
+        PhaseGuardEvictor(max_protected_blocks=-1)
+
+    ev = PhaseGuardEvictor(max_protected_blocks=16)
+    assert ev.num_blocks == 0
+    with pytest.raises(ValueError, match="No usable cache memory left"):
+        ev.evict()
+    with pytest.raises(ValueError):
+        ev.remove(999)
+
+    ev.add(1, 9001, 16, 1.0)
+    ev.add(2, 9002, 32, 2.0)
+    assert 1 in ev and 2 in ev and 3 not in ev and ev.num_blocks == 2
+    ev.update(1, 9.0)  # lazy-deletion heap update makes block 1 newer than block 2
+    assert ev.evict() == (2, 9002)
+    ev.remove(1)
+    assert 1 not in ev and ev.num_blocks == 0
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_remove_works_from_both_protected_and_unprotected_tables() -> None:
+    """remove(block_id) MUST cleanly remove from BOTH protected and unprotected tables."""
+    from radixpulse import PhaseGuardEvictor
+
+    now = [10.0]
+    ev = PhaseGuardEvictor(max_protected_blocks=8, clock_fn=lambda: now[0])
+    ev.protect([1001], ttl_s=20.0)
+    ev.add(10, 1001, 16, 1.0)
+    ev.add(11, 2001, 16, 2.0)
+    assert ev.num_protected_blocks == 1 and ev.num_unprotected_blocks == 1
+    ev.remove(10)
+    assert 10 not in ev and ev.num_protected_blocks == 0 and ev.num_blocks == 1
+    ev.remove(11)
+    assert 11 not in ev and ev.num_blocks == 0
+    with pytest.raises(ValueError):
+        ev.remove(10)
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_protects_paused_tool_wait_over_released_and_unpinned_noise() -> None:
+    """Tier 0 (released) -> Tier 1 (unpinned LRU) -> Tier 2 (active pins) priority order."""
+    from radixpulse import PhaseGuardEvictor
+
+    now = [100.0]
+    ev = PhaseGuardEvictor(max_protected_blocks=8, clock_fn=lambda: now[0])
+    ev.add(10, 1001, 16, 1.0)
+    ev.add(11, 1002, 32, 2.0)
+    ev.protect([1001, 1002], ttl_s=10.0)
+    assert ev.protected_add_hits == 2 and ev.num_protected_blocks == 2
+
+    ev.add(20, 2001, 16, 10.0)
+    ev.add(21, 2002, 32, 11.0)
+    ev.add(22, 2003, 48, 12.0)
+    ev.release_session([2002])
+
+    assert ev.evict() == (21, 2002)  # Tier 0 released
+    assert ev.evict() == (20, 2001)  # Tier 1 oldest unpinned
+    assert ev.evict() == (22, 2003)  # Tier 1 next unpinned
+    assert 10 in ev and 11 in ev
+    assert ev.evictions_released == 1
+    assert ev.evictions_unpinned == 2
+    assert ev.protected_saves_total == 3
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_protect_before_add_counts_protected_add_hits() -> None:
+    """Calling protect(hashes) BEFORE vLLM frees blocks into evictor.add() MUST count protected_add_hits."""
+    from radixpulse import PhaseGuardEvictor
+
+    now = [5.0]
+    ev = PhaseGuardEvictor(max_protected_blocks=16, clock_fn=lambda: now[0])
+    ev.protect([7001, 7002, 7003], ttl_s=30.0)
+    assert ev.protected_add_hits == 0  # not yet freed into evictor
+    ev.add(1, 7001, 16, 5.0)
+    ev.add(2, 7002, 32, 5.0)
+    ev.add(3, 8888, 16, 5.1)
+    assert ev.protected_add_hits == 2
+    assert ev.num_protected_blocks == 2 and ev.num_unprotected_blocks == 1
+    assert ev.evict() == (3, 8888)
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_max_protected_blocks_cap_demotes_oldest_without_deadlock() -> None:
+    """Protected block count MUST never exceed max_protected_blocks."""
+    from radixpulse import PhaseGuardEvictor
+
+    now = [50.0]
+    ev = PhaseGuardEvictor(max_protected_blocks=2, clock_fn=lambda: now[0])
+    for i in range(4):
+        ev.add(i, 5000 + i, (i + 1) * 16, float(i))
+    ev.protect([5000], ttl_s=2.0)
+    ev.protect([5001], ttl_s=4.0)
+    ev.protect([5002], ttl_s=6.0)  # exceeds cap=2 -> demotes block 0 (earliest deadline)
+    assert ev.num_protected_blocks == 2
+    assert ev.cap_demotions_total == 1
+    _assert_evictor_invariants(ev)
+
+    # Blocks 0 (demoted) and 3 (unpinned) evict first
+    first_two = {ev.evict()[0], ev.evict()[0]}
+    assert first_two == {0, 3}
+    # Anti-deadlock escape valve evicts earliest-expiring active pin (block 1)
+    assert ev.evict() == (1, 5001)
+    assert ev.evictions_protected_preempted == 1
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_ttl_expiration_auto_demotes_to_unprotected_lru() -> None:
+    """Expired protected blocks automatically demote back to Tier 1 LRU."""
+    from radixpulse import PhaseGuardEvictor
+
+    now = [10.0]
+    ev = PhaseGuardEvictor(max_protected_blocks=8, clock_fn=lambda: now[0])
+    ev.protect([111], ttl_s=5.0)
+    ev.add(1, 111, 16, 1.0)
+    ev.add(2, 222, 16, 8.0)
+    # Before expiry: block 2 evicts ahead of protected block 1
+    assert ev.evict() == (2, 222)
+    ev.add(3, 333, 16, 9.0)
+    # Advance clock past TTL=5.0 -> block 1 expires and has older last_accessed (1.0 < 9.0)
+    now[0] = 20.0
+    assert ev.evict() == (1, 111)
+    assert ev.evictions_protected_preempted == 0
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_deepest_leaf_tie_breaking_on_equal_timestamp() -> None:
+    """Blocks with equal last_accessed evict deepest leaf (highest num_hashed_tokens) first."""
+    from radixpulse import PhaseGuardEvictor
+
+    ev = PhaseGuardEvictor(max_protected_blocks=8)
+    ev.add(1, 10, 16, 5.0)
+    ev.add(2, 20, 48, 5.0)
+    ev.add(3, 30, 32, 5.0)
+    assert ev.evict() == (2, 20)
+    assert ev.evict() == (3, 30)
+    assert ev.evict() == (1, 10)
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_unprotect_returns_blocks_to_lru_without_tier0_release() -> None:
+    """unprotect() moves blocks back to Tier 1 LRU, still behind Tier 0 released blocks."""
+    from radixpulse import PhaseGuardEvictor
+
+    now = [10.0]
+    ev = PhaseGuardEvictor(max_protected_blocks=8, clock_fn=lambda: now[0])
+    ev.protect([101], ttl_s=60.0)
+    ev.add(1, 101, 16, 1.0)
+    ev.add(2, 202, 16, 9.0)
+    ev.release_session([202])
+    ev.unprotect([101])
+    assert ev.num_protected_blocks == 0
+    assert ev.evict() == (2, 202)  # Tier 0 released beats unprotected block 1
+    assert ev.evict() == (1, 101)
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_update_timestamp_beats_stale_heap_entries() -> None:
+    """Repeated update() calls on the same block_id properly skip stale heap entries."""
+    from radixpulse import PhaseGuardEvictor
+
+    ev = PhaseGuardEvictor(max_protected_blocks=8)
+    ev.add(1, 101, 16, 1.0)
+    ev.add(2, 202, 16, 2.0)
+    ev.add(3, 303, 16, 3.0)
+    for ts in (4.0, 5.0, 10.0):
+        ev.update(1, ts)
+    ev.update(2, 8.0)
+    assert ev.evict() == (3, 303)
+    assert ev.evict() == (2, 202)
+    assert ev.evict() == (1, 101)
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_overwrite_add_preserves_disjoint_invariant() -> None:
+    """Re-adding an existing block_id migrates it cleanly without duplicate counting."""
+    from radixpulse import PhaseGuardEvictor
+
+    now = [1.0]
+    ev = PhaseGuardEvictor(max_protected_blocks=8, clock_fn=lambda: now[0])
+    ev.protect([101], ttl_s=50.0)
+    ev.add(5, 101, 16, 1.0)
+    assert ev.num_protected_blocks == 1 and ev.num_blocks == 1
+    ev.add(5, 999, 16, 2.0)  # overwrite block 5 with unprotected hash
+    assert ev.num_protected_blocks == 0 and ev.num_unprotected_blocks == 1 and ev.num_blocks == 1
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_evictor_zero_max_protected_blocks_acts_like_pure_lru() -> None:
+    """max_protected_blocks=0 cleanly disables pinning without crashing."""
+    from radixpulse import PhaseGuardEvictor
+
+    ev = PhaseGuardEvictor(max_protected_blocks=0)
+    ev.protect([101], ttl_s=60.0)
+    ev.add(1, 101, 16, 1.0)
+    ev.add(2, 202, 16, 2.0)
+    assert ev.num_protected_blocks == 0
+    assert ev.evict() == (1, 101)
+    _assert_evictor_invariants(ev)
+
+
+def test_v4_compute_vllm_block_hashes_exact_prefix_chaining_formula() -> None:
+    """Verify exact vLLM 0.6.3.post1 hash((is_first, prev_hash, *chunk)) formula & trailing drop."""
+    from radixpulse import compute_vllm_block_hashes
+
+    toks = list(range(100, 140))  # 40 tokens -> 2 full 16-tok blocks + 8 trailing ignored
+    hashes = compute_vllm_block_hashes(toks, block_size=16)
+    assert len(hashes) == 2
+    expected_h0 = hash((True, None, *toks[:16]))
+    expected_h1 = hash((False, expected_h0, *toks[16:32]))
+    assert hashes == [expected_h0, expected_h1]
+    # Changing token 0 changes BOTH h0 and h1 (strict prefix chaining)
+    mutated = [999] + toks[1:]
+    hashes_mut = compute_vllm_block_hashes(mutated, block_size=16)
+    assert hashes_mut[0] != hashes[0] and hashes_mut[1] != hashes[1]
+    assert compute_vllm_block_hashes(toks[:10], block_size=16) == []
+
+
+def test_v4_instrumented_wrapper_zero_behavior_change_on_stock_lru() -> None:
+    """InstrumentedEvictorWrapper MUST produce bit-identical eviction order to unwrapped Stock LRU."""
+    from radixpulse import InstrumentedEvictorWrapper
+
+    raw = _ReferenceStockLRUEvictor()
+    wrapped = InstrumentedEvictorWrapper(_ReferenceStockLRUEvictor(), mode_label="stock_lru")
+    wrapped.register_agent_hashes([1001, 1002])
+
+    items = [(1, 1001, 16, 1.0), (2, 1002, 32, 2.0), (3, 9001, 16, 3.0), (4, 9002, 16, 4.0)]
+    for args in items:
+        raw.add(*args)
+        wrapped.add(*args)
+    raw.update(1, 5.0)
+    wrapped.update(1, 5.0)
+
+    raw_seq = [raw.evict() for _ in range(4)]
+    wrap_seq = [wrapped.evict() for _ in range(4)]
+    assert raw_seq == wrap_seq
+    t = wrapped.telemetry()
+    assert t["evictions_total"] == 4
+    assert t["agent_prefix_evictions"] == 2
+    assert t["filler_evictions"] == 2
+    assert t["zero_free_blocks_events"] == 1
+
+
+def test_v4_evictor_randomized_stress_maintains_all_4_invariants() -> None:
+    """Randomized 1,500-op interleaved workload verifies all 4 state-machine invariants at every step."""
+    import random
+    from radixpulse import PhaseGuardEvictor
+
+    rng = random.Random(2027)
+    now = [0.0]
+    ev = PhaseGuardEvictor(max_protected_blocks=32, clock_fn=lambda: now[0])
+    present: set[int] = set()
+
+    for step in range(1500):
+        now[0] += rng.uniform(0.01, 0.5)
+        op = rng.randrange(6)
+        if op in (0, 1) or len(present) < 4:
+            bid = rng.randrange(120)
+            ch = rng.randrange(1, 80)
+            ev.add(bid, ch, rng.choice([16, 32, 48, 64]), now[0])
+            present.add(bid)
+        elif op == 2 and present:
+            bid = rng.choice(sorted(present))
+            ev.update(bid, now[0])
+        elif op == 3 and present:
+            bid = rng.choice(sorted(present))
+            ev.remove(bid)
+            present.remove(bid)
+        elif op == 4:
+            ev.protect([rng.randrange(1, 80) for _ in range(3)], ttl_s=rng.uniform(0.5, 5.0))
+        elif op == 5 and present:
+            bid, _ = ev.evict()
+            assert bid in present
+            present.remove(bid)
+        assert ev.num_blocks == len(present)
+        _assert_evictor_invariants(ev)
+
+
+def test_v4_local_3stage_victim_replay_proves_stock_evicts_agents_while_phaseguard_protects() -> None:
+    """Exact local mirror of the A100 3-stage experiment (2048-block KV pool, 8 paused agents
+    + 1.375x unique background flood): Stock LRU evicts >=1000 agent blocks; PhaseGuard evicts 0."""
+    from radixpulse import InstrumentedEvictorWrapper, PhaseGuardEvictor, compute_vllm_block_hashes
+
+    kv_pool = 2048
+    n_agents = 8
+    agent_blocks_each = 150  # 8 * 150 = 1,200 full blocks (~58.6% of KV pool)
+    n_fillers = 32
+    filler_blocks_each = 88  # 32 * 88 = 2,816 unique blocks (~1.375x KV pool)
+
+    def _run_local_replay(mode: str) -> dict[str, int]:
+        now = [0.0]
+        if mode == "stock_lru":
+            ev = InstrumentedEvictorWrapper(_ReferenceStockLRUEvictor(), mode_label="stock_lru")
+        else:
+            ev = InstrumentedEvictorWrapper(
+                PhaseGuardEvictor(max_protected_blocks=1300, clock_fn=lambda: now[0]),
+                mode_label="phaseguard",
+            )
+
+        free_unused = list(range(kv_pool))
+        cached_by_hash: dict[int, int] = {}
+
+        def _alloc_block(chash: int, n_toks: int) -> bool:
+            if chash in cached_by_hash:
+                bid = cached_by_hash[chash]
+                if bid in ev:
+                    ev.remove(bid)
+                ev.add(bid, chash, n_toks, now[0])
+                return True
+            if free_unused:
+                bid = free_unused.pop()
+            else:
+                bid, old_hash = ev.evict()
+                cached_by_hash.pop(old_hash, None)
+            cached_by_hash[chash] = bid
+            ev.add(bid, chash, n_toks, now[0])
+            return False
+
+        # Stage 1: 8 agents run initial turns and enter TOOL_WAIT simultaneously
+        all_agent_hashes: list[int] = []
+        for a in range(n_agents):
+            now[0] += 0.1
+            toks = [10_000 * (a + 1) + i for i in range(agent_blocks_each * 16)]
+            hashes = compute_vllm_block_hashes(toks, block_size=16)
+            all_agent_hashes.extend(hashes)
+            ev.register_agent_hashes(hashes)
+            if mode == "phaseguard":
+                ev.protect(hashes, ttl_s=120.0)
+            for idx, h in enumerate(hashes):
+                _alloc_block(h, (idx + 1) * 16)
+
+        # Stage 2: Background noise flood (~1.375x KV pool)
+        for f in range(n_fillers):
+            now[0] += 0.2
+            toks = [500_000 + f * 5000 + i for i in range(filler_blocks_each * 16)]
+            hashes = compute_vllm_block_hashes(toks, block_size=16)
+            for idx, h in enumerate(hashes):
+                _alloc_block(h, (idx + 1) * 16)
+
+        # Stage 3: Agent resume — count exact surviving prefix blocks!
+        resume_hits = sum(1 for h in all_agent_hashes if h in cached_by_hash)
+        t = ev.telemetry()
+        t["resume_block_hits"] = resume_hits
+        t["resume_block_total"] = len(all_agent_hashes)
+        return t
+
+    stock = _run_local_replay("stock_lru")
+    pg = _run_local_replay("phaseguard")
+
+    assert stock["agent_prefix_evictions"] >= 1000, f"Expected heavy Stock LRU agent evictions, got {stock}"
+    assert stock["resume_block_hits"] <= 200
+    assert pg["protected_add_hits"] == 1200
+    assert pg["agent_prefix_evictions"] == 0, f"PhaseGuard evicted protected agent blocks: {pg}"
+    assert pg["protected_saves"] >= 1000
+    assert pg["resume_block_hits"] == 1200
+
+
+
+
 
 
 

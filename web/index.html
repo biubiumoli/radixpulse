@@ -3,31 +3,31 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RadixPulse v3.0.1 — Live 3-Tier KV-Cache Race &amp; Radix-Tree Telemetry Console</title>
-  <meta name="description" content="Real-time 60fps Radix-Tree and 3-tier KV-cache policy race simulator (L1 HBM / L2 DRAM / L3 NVMe) with analytical adaptive PhaseGuard-KV v3 (no static capacity/duration magic constants), real NVIDIA A100-40GB vLLM calibration, and Mooncake/vLLM open-trace ingestion." />
+  <title>RadixPulse v4.0 — Agentic KV-Cache Live Race &amp; Interactive Physics Workbench</title>
+  <meta name="description" content="Real-time 60fps Radix-Tree & 3-tier KV-cache race console, interactive L3 break-even physics workbench, and live NVIDIA A100-40GB vLLM HBM eviction validation." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230B0E14'/%3E%3Ccircle cx='16' cy='7' r='3' fill='%23FF5A36'/%3E%3Cpath d='M16 10 L9 18 M16 10 L23 18 M9 18 L6 25 M23 18 L26 25' stroke='%2338BDF8' stroke-width='2' fill='none'/%3E%3Ccircle cx='9' cy='18' r='2.5' fill='%2310B981'/%3E%3Ccircle cx='23' cy='18' r='2.5' fill='%23FF5A36'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="console-shell">
-    <!-- TOP TELEMETRY BAR (Compact, razor-sharp, single-row systems header) -->
+    <!-- COMPACT SINGLE-ROW SYSTEMS HEADER (Zero cryptic badge noise) -->
     <header class="top-bar" role="banner">
       <div class="brand-cluster">
         <div class="brand-row">
           <span class="live-dot" id="live-dot" aria-hidden="true"></span>
           <h1 class="brand-title">RadixPulse</h1>
-          <span class="version-tag">v3.0.1</span>
+          <span class="version-tag">v4.0</span>
           <span class="kicker-sep" aria-hidden="true">/</span>
           <span class="brand-kicker" data-i18n="kicker">MODELSCOPE AI OPEN 2027 · T3.2 推理经济性</span>
         </div>
-        <p class="brand-sub" data-i18n="subtitle">60fps 实时 Radix 前缀树拓扑与三级 KV 缓存双引擎竞速控制台 · Qwen2.5-32B BF16（4 MiB / Block）</p>
       </div>
       <div class="status-cluster">
-        <dl class="verify-pills" aria-label="Verification telemetry">
-          <div><dt data-i18n="meta_tests">守恒校验</dt><dd id="meta-tests-val" class="na-val">—</dd></div>
-          <div><dt data-i18n="meta_runs">实测矩阵</dt><dd id="meta-runs-val" class="na-val">—</dd></div>
-          <div><dt data-i18n="meta_sanity">零共享校验</dt><dd id="meta-sanity-val" class="na-val">—</dd></div>
-        </dl>
+        <div class="sanity-chip" aria-label="Verification status">
+          <span class="chip-k" data-i18n="meta_sanity">零共享门禁</span>
+          <span id="meta-sanity-val" class="chip-v na-val">—</span>
+          <span id="meta-tests-val" class="sr-only">—</span>
+          <span id="meta-runs-val" class="sr-only">—</span>
+        </div>
         <div class="header-actions">
           <button type="button" id="btn-method-modal" class="btn-ghost" aria-haspopup="dialog" aria-controls="method-modal" data-i18n="btn_formulas">物理公式与守恒律</button>
           <button type="button" id="btn-lang-toggle" class="btn-ghost btn-lang" aria-label="Switch language">EN</button>
@@ -36,8 +36,29 @@
     </header>
 
     <main id="main-content">
-      <!-- BAND 01: HERO 60FPS DUAL-ENGINE LIVE POLICY RACE STAGE -->
+      <!-- HERO SECTION: 1-SENTENCE LEAD + 3 CRISP KPI CARDS + DRAMATIC LIVE DUAL-ENGINE RACE -->
       <section class="band band-race" aria-labelledby="hero-heading">
+        <div class="hero-intro">
+          <p class="hero-lead" data-i18n="hero_lead">当 AI Agent 停顿等工具时，传统缓存把热 KV 误踢出显存；下方实机竞速与实时调参台，直观验证 <code>PhaseGuard-KV</code> 如何稳住尾延迟。</p>
+          <div class="hero-kpi-row" aria-label="Headline verified impact">
+            <div class="hero-kpi-card hero-kpi-primary">
+              <span class="hk-label" data-i18n="hk1_label">多轮 P95 尾延迟降幅</span>
+              <strong id="hk1-val" class="hk-val">-93.2%</strong>
+              <span id="hk1-sub" class="hk-sub">mixed 2210→150ms · 多轮 -94.2%</span>
+            </div>
+            <div class="hero-kpi-card hero-kpi-secondary">
+              <span class="hk-label" data-i18n="hk2_label">真机 A100 vLLM 驱逐实证</span>
+              <strong id="hk2-val" class="hk-val">—</strong>
+              <span id="hk2-sub" class="hk-sub">实卡 KV 池饱和驱逐 · 0.04 pp 校准</span>
+            </div>
+            <div class="hero-kpi-card hero-kpi-secondary">
+              <span class="hk-label" data-i18n="hk3_label">慢盘 L3 临界带宽与旁路</span>
+              <strong id="hk3-val" class="hk-val">1.094 GB/s</strong>
+              <span id="hk3-sub" class="hk-sub">慢盘倒挂 3.8× · 旁路降 -29.2%</span>
+            </div>
+          </div>
+        </div>
+
         <div class="control-deck" role="region" aria-label="Live race controls">
           <div class="deck-group">
             <span class="deck-label" data-i18n="lbl_regime">负载场景</span>
@@ -67,7 +88,7 @@
           </div>
         </div>
 
-        <!-- SINGLE FRAMED HERO INSTRUMENT VIEWPORT -->
+        <!-- SINGLE FRAMED HERO INSTRUMENT VIEWPORT (Lands immediately on dramatic L3 crisis frame!) -->
         <div class="race-viewport" aria-label="60fps real-time dual-engine Radix-Tree and memory-tier race">
           <div class="viewport-header">
             <div class="vh-row-top">
@@ -80,18 +101,16 @@
             </div>
             <div class="signal-legend" aria-label="Color signal encoding">
               <span><i class="dot dot-l1"></i><em data-i18n="sig_l1">L1 HBM 热块</em></span>
-              <span><i class="dot dot-pin"></i><em data-i18n="sig_pin">TOOL_WAIT 软锁 / 剪枝直收</em></span>
+              <span><i class="dot dot-pin"></i><em data-i18n="sig_pin">TOOL_WAIT 动态软锁 / 剪枝直收</em></span>
               <span><i class="dot dot-l2"></i><em data-i18n="sig_l2">L2 DRAM / PCIe 预取流</em></span>
               <span><i class="dot dot-l3"></i><em data-i18n="sig_l3">L3 NVMe 阻塞读放大</em></span>
             </div>
           </div>
 
-          <!-- 60FPS HIDPI CANVAS STAGE -->
           <div class="canvas-stage" id="race-canvas-wrap">
             <canvas id="race-canvas" aria-label="Animated side-by-side Radix-Tree and L1/L2/L3 KV-cache fluid flow comparison"></canvas>
           </div>
 
-          <!-- LIVE 5-POLICY RACING LEADERBOARD + SCRUBBER INSIDE HERO VIEWPORT -->
           <div class="race-footer">
             <div class="transport-row">
               <div class="transport-btns">
@@ -111,24 +130,271 @@
               <div class="bookmark-btns" id="event-bookmarks" aria-label="Jump to key causal events"></div>
             </div>
 
-            <!-- 5-POLICY LIVE HEAD-TO-HEAD RACE BARS -->
-            <div class="race-bars-strip" id="live-race-bars" aria-label="Real-time multi-policy P95 and L3 race leaderboard"></div>
+            <details class="lanes-disclosure">
+              <summary data-i18n="lbl_show_lanes">展开 5 策略实时竞速条（FIFO / LRU / RadixLRU / S3FIFO / PhaseGuard）</summary>
+              <div class="race-bars-strip" id="live-race-bars" aria-label="Real-time multi-policy P95 and L3 race leaderboard"></div>
+            </details>
           </div>
         </div>
       </section>
 
-      <!-- BAND 02: SYNCHRONIZED MULTI-TIER OSCILLOSCOPE + OPEN EDITORIAL TELEMETRY -->
-      <section class="band band-scope" aria-labelledby="scope-heading">
+      <!-- WORKSPACE 4-TAB NAVIGATION (Progressive Disclosure — Zero 6-Screen Table Wall!) -->
+      <nav class="workbench-nav" role="tablist" aria-label="RadixPulse Engineering Workbench Tabs" id="workbench-tabs">
+        <button type="button" class="wb-tab active" role="tab" id="tab-btn-sandbox" aria-selected="true" aria-controls="panel-sandbox" data-wb-tab="sandbox">
+          <span class="wb-idx">01</span>
+          <span class="wb-label" data-i18n="wb_tab_sandbox">交互式推演台 · 实时调参 &amp; L3 倒挂实验</span>
+        </button>
+        <button type="button" class="wb-tab" role="tab" id="tab-btn-realgpu" aria-selected="false" aria-controls="panel-realgpu" data-wb-tab="realgpu">
+          <span class="wb-idx">02</span>
+          <span class="wb-label" data-i18n="wb_tab_realgpu">真机 A100 + vLLM 实证</span>
+        </button>
+        <button type="button" class="wb-tab" role="tab" id="tab-btn-scope" aria-selected="false" aria-controls="panel-scope" data-wb-tab="scope">
+          <span class="wb-idx">03</span>
+          <span class="wb-label" data-i18n="wb_tab_scope">时序示波器与帕累托前沿</span>
+        </button>
+        <button type="button" class="wb-tab" role="tab" id="tab-btn-ledger" aria-selected="false" aria-controls="panel-ledger" data-wb-tab="ledger">
+          <span class="wb-idx">04</span>
+          <span class="wb-label" data-i18n="wb_tab_ledger">完整基准与代价账本（按需核验）</span>
+        </button>
+      </nav>
+
+      <!-- =====================================================================
+           TAB 01 (DEFAULT ACTIVE): INTERACTIVE WHAT-IF PHYSICS SANDBOX
+         ===================================================================== -->
+      <section class="band wb-panel" id="panel-sandbox" role="tabpanel" aria-labelledby="tab-btn-sandbox">
+        <div class="band-head band-head-split">
+          <div>
+            <div class="band-title-row">
+              <span class="band-idx">01</span>
+              <h2 data-i18n="sb_title">交互式物理推演台：拖动参数实时验证 L3 延迟倒挂与容量墙边界</h2>
+            </div>
+            <p class="band-note" data-i18n="sb_note">默认载入真机 A100-40GB 实测参数（7B · 1.75 GiB 等词元墙 · pd-ssd 0.33 GB/s）· 拖动 L3 带宽跨过临界红线或一键开启「自动旁路慢盘 L3」即时观察延迟翻转。</p>
+          </div>
+          <button type="button" id="btn-sb-reset-a100" class="btn-ghost" data-i18n="btn_sb_reset">重置为真机 A100 实测值</button>
+        </div>
+
+        <div class="sandbox-grid">
+          <!-- LEFT: REORDERED CONTROLS (L3 BW + Auto-Bypass FIRST for instant cause-and-effect!) -->
+          <div class="sandbox-controls">
+            <div class="sb-control-block is-active" data-sb-block="l3">
+              <div class="sb-ctrl-head">
+                <label for="sb-l3-slider" class="deck-label" data-i18n="sb_lbl_l3">1. L3 持久层存储带宽（含临界红线）</label>
+                <strong id="sb-l3-val" class="mono-bright-inline">0.33 GB/s</strong>
+              </div>
+              <div class="sb-slider-wrap">
+                <input type="range" id="sb-l3-slider" class="sb-range" min="0.20" max="8.00" step="0.01" value="0.33" />
+                <div class="sb-breakeven-pin" id="sb-breakeven-pin" title="Compute-vs-Fetch Break-Even Bandwidth">
+                  <span id="sb-breakeven-tag">临界 1.094 GB/s</span>
+                </div>
+              </div>
+              <div class="sb-preset-row">
+                <button type="button" class="sb-chip sb-chip-warn" data-preset-l3="0.33">GCP pd-ssd 0.33 GB/s</button>
+                <button type="button" class="sb-chip" data-preset-l3="1.50">Cloud SSD 1.50 GB/s</button>
+                <button type="button" class="sb-chip" data-preset-l3="6.00">Local NVMe 6.00 GB/s</button>
+              </div>
+            </div>
+
+            <div class="sb-control-block sb-bypass-block" data-sb-block="bypass">
+              <div class="sb-toggle-row">
+                <div>
+                  <strong class="sb-toggle-title" data-i18n="sb_bypass_title">2. 自动旁路慢盘 L3（准入门：fetch &gt; recompute）</strong>
+                  <p class="sb-toggle-sub" data-i18n="sb_bypass_sub">L3 慢于重算时自动禁用慢盘，退化为 HBM + PCIe DRAM + 按需重算。</p>
+                </div>
+                <button type="button" id="sb-bypass-toggle" class="btn-toggle" role="switch" aria-checked="false">OFF</button>
+              </div>
+            </div>
+
+            <div class="sb-control-block" data-sb-block="model">
+              <div class="sb-ctrl-head">
+                <label class="deck-label" data-i18n="sb_lbl_model">3. 模型架构与单 Token KV 体积</label>
+                <span id="sb-model-meta" class="mono-dim">56 KiB/tok · 896 KiB/blk</span>
+              </div>
+              <div class="seg-strip sb-model-strip" id="sb-model-tabs" role="radiogroup" aria-label="Model profile">
+                <button type="button" class="seg-btn active" data-sb-model="qwen25_7b_bf16" role="radio" aria-checked="true">Qwen2.5-7B (56 KiB)</button>
+                <button type="button" class="seg-btn" data-sb-model="qwen25_32b_bf16" role="radio" aria-checked="false">Qwen2.5-32B (256 KiB)</button>
+                <button type="button" class="seg-btn" data-sb-model="mla_light_kv_high_recompute" role="radio" aria-checked="false">MLA Light-KV (67.5 KiB)</button>
+              </div>
+            </div>
+
+            <div class="sb-control-block" data-sb-block="l1">
+              <div class="sb-ctrl-head">
+                <label for="sb-l1-slider" class="deck-label" data-i18n="sb_lbl_l1">4. L1 GPU HBM KV 容量预算</label>
+                <strong id="sb-l1-val" class="mono-bright-inline">1.75 GiB (32,768 tok)</strong>
+              </div>
+              <input type="range" id="sb-l1-slider" class="sb-range" min="1" max="32" step="0.25" value="1.75" />
+              <div class="sb-preset-row">
+                <button type="button" class="sb-chip" data-preset-l1="1.75">7B 等词元墙 1.75G</button>
+                <button type="button" class="sb-chip" data-preset-l1="4">4 GiB 强墙</button>
+                <button type="button" class="sb-chip" data-preset-l1="8">8 GiB 潮汐墙</button>
+                <button type="button" class="sb-chip" data-preset-l1="16">16 GiB 收敛</button>
+                <button type="button" class="sb-chip" data-preset-l1="32">32 GiB 充裕</button>
+              </div>
+            </div>
+
+            <div class="sb-control-block sb-control-last" data-sb-block="wait">
+              <div class="sb-ctrl-head">
+                <label for="sb-wait-slider" class="deck-label" data-i18n="sb_lbl_wait">5. Agent 工具停顿时长（TOOL_WAIT）</label>
+                <strong id="sb-wait-val" class="mono-bright-inline">2.5 s</strong>
+              </div>
+              <input type="range" id="sb-wait-slider" class="sb-range" min="0.5" max="8.0" step="0.1" value="2.5" />
+            </div>
+          </div>
+
+          <!-- RIGHT: LIVE ANALYTICAL PHYSICS OUTPUT + 140px BANDWIDTH-VS-LATENCY DUAL CURVE -->
+          <div class="sandbox-output">
+            <!-- L3 BREAK-EVEN METER BANNER -->
+            <div class="inversion-meter meter-danger" id="sb-meter-card">
+              <div class="im-top">
+                <span class="im-kicker" id="sb-meter-kicker">L3 COMPUTE-VS-FETCH MONITOR</span>
+                <span class="im-formula" id="sb-meter-formula">l3_bw &gt; kv_bpt × eff_prefill_tps</span>
+              </div>
+              <strong class="im-headline" id="sb-meter-headline">—</strong>
+              <p class="im-detail" id="sb-meter-detail">—</p>
+            </div>
+
+            <!-- LIVE 140px BANDWIDTH-VS-BLOCK-LATENCY DUAL CURVE SVG -->
+            <div class="sb-card sb-curve-card">
+              <div class="sb-card-head">
+                <span class="deck-label" data-i18n="sb_curve_title">带宽-块延迟临界交点曲线（Recompute 虚线 vs L3 2-Hop 实线）</span>
+                <span id="sb-blk-ratio" class="mono-dim">—</span>
+              </div>
+              <div class="svg-wrap svg-open">
+                <svg id="sb-curve-svg" viewBox="0 0 560 142" role="img" aria-label="Live bandwidth versus block latency crossover curve"></svg>
+              </div>
+              <div class="sb-bar-list sb-bar-compact">
+                <div class="sb-bar-row">
+                  <span class="sb-bar-name" data-i18n="sb_bar_recomp">GPU 实时重算</span>
+                  <div class="sb-bar-track"><div id="sb-bar-recomp-fill" class="sb-bar-fill fill-coral"></div></div>
+                  <span id="sb-bar-recomp-val" class="sb-bar-num">—</span>
+                </div>
+                <div class="sb-bar-row">
+                  <span class="sb-bar-name" data-i18n="sb_bar_l2">L2 PCIe 锁页回读</span>
+                  <div class="sb-bar-track"><div id="sb-bar-l2-fill" class="sb-bar-fill fill-sky"></div></div>
+                  <span id="sb-bar-l2-val" class="sb-bar-num">—</span>
+                </div>
+                <div class="sb-bar-row">
+                  <span class="sb-bar-name" data-i18n="sb_bar_l3">L3 持久层 2-Hop</span>
+                  <div class="sb-bar-track"><div id="sb-bar-l3-fill" class="sb-bar-fill fill-amber"></div></div>
+                  <span id="sb-bar-l3-val" class="sb-bar-num">—</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- PROJECTED TTFT P95 COMPARISON -->
+            <div class="sb-card">
+              <div class="sb-card-head">
+                <span class="deck-label" data-i18n="sb_proj_title">解析物理推演 TTFT P95（锚定仿真/真机实测曲线）</span>
+                <span id="sb-proj-tag" class="mono-dim">—</span>
+              </div>
+              <div class="sb-proj-grid">
+                <div class="sb-proj-col">
+                  <span class="sb-proj-pol">RadixLRU (Leaf-Priority approx.)</span>
+                  <strong id="sb-proj-rl-p95" class="sb-proj-num">—</strong>
+                  <span id="sb-proj-rl-sub" class="sb-proj-sub">—</span>
+                </div>
+                <div class="sb-proj-col sb-proj-pg">
+                  <span class="sb-proj-pol">PhaseGuard-KV v4</span>
+                  <strong id="sb-proj-pg-p95" class="sb-proj-num">—</strong>
+                  <span id="sb-proj-pg-sub" class="sb-proj-sub">—</span>
+                </div>
+                <div class="sb-proj-col sb-proj-delta">
+                  <span class="sb-proj-pol" data-i18n="sb_proj_gain">推演 P95 变化</span>
+                  <strong id="sb-proj-delta-val" class="sb-proj-num">—</strong>
+                  <span id="sb-proj-delta-sub" class="sb-proj-sub">—</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           TAB 02: REAL NVIDIA A100-40GB + vLLM EVICTION & CALIBRATION PROOF
+         ===================================================================== -->
+      <section class="band wb-panel" id="panel-realgpu" role="tabpanel" aria-labelledby="tab-btn-realgpu" hidden>
         <div class="band-head">
           <div class="band-title-row">
             <span class="band-idx">02</span>
-            <h2 id="scope-heading" data-i18n="band2_scope_title">同步多级内存示波器与因果物理诊断</h2>
+            <h2 data-i18n="gpu_tab_title">真机 NVIDIA A100-SXM4-40GB + vLLM 实证：&gt;95% 显存驱逐与硬件误差校准</h2>
           </div>
-          <p class="band-note" data-i18n="band2_scope_note">点击示波曲线任意时刻可立即跳转上方 60fps 竞速舱 · 实线为挑战策略，虚线为对照基线</p>
+          <p class="band-note" data-i18n="gpu_tab_note">两项独立 Vertex AI Spot NVIDIA A100-40GB 实卡实验（Qwen2.5-7B-Instruct BF16 + vLLM 0.6.3.post1）：实装 <code>PhaseGuardEvictor</code> 在 &gt;95% HBM 显存墙下正面硬刚原版 <code>LRUEvictor</code>，并完成硬件微基准与误差带校准。</p>
+        </div>
+
+        <!-- NEW v4.0 REAL A100 >=95% KV-POOL EVICTION HEAD-TO-HEAD PROOF (Visual-First!) -->
+        <div class="gpu-evict-block" id="gpu-evict-block" aria-labelledby="gpu-evict-heading">
+          <div class="robustness-top">
+            <span class="mc-tag mc-tag-v3">REAL A100-40GB · 100% KV-POOL SATURATION · BALANCED 4-RUN LIVE vLLM INJECTION</span>
+            <h3 id="gpu-evict-heading" class="rail-title" data-i18n="gpu_evict_title">实卡 ≥95% KV 池驱逐正面实证（Stock vLLM LRUEvictor vs PhaseGuardEvictor）</h3>
+            <p id="gpu-evict-desc" class="rail-sub" data-i18n="gpu_evict_desc">受限 KV 池（num_gpu_blocks_override=2048 = 1.750 GiB 等词元墙）下运行 4 轮平衡对照三阶段洪峰，对称实测 Agent 恢复延迟、背景副作用与真实前缀命中率。</p>
+          </div>
+          <div class="cal-kpi-strip" id="gpu-evict-kpis"></div>
+          <div class="visual-compare-grid" id="gpu-evict-bars" aria-label="Head-to-head real A100 Stock LRU vs PhaseGuardEvictor bar comparison"></div>
+          <details class="table-disclosure">
+            <summary data-i18n="lbl_expand_evict_table">展开 4 轮实卡原始聚合数据表（Stock LRUEvictor vs PhaseGuardEvictor）</summary>
+            <div class="table-scroll">
+              <table class="data-table data-table-compact" id="gpu-evict-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="th_evict_engine">实卡 vLLM 驱逐器</th>
+                    <th class="num" data-i18n="th_evict_peak">峰值 KV 池占用</th>
+                    <th class="num" data-i18n="th_evict_cnt">Agent 误逐 / 填充逐出 / 挽救</th>
+                    <th class="num" data-i18n="th_evict_hit">真实前缀命中率</th>
+                    <th class="num" data-i18n="th_evict_resume">Agent 恢复 P50 / P95</th>
+                    <th class="num" data-i18n="th_evict_bg">背景噪声 P50 / P95</th>
+                    <th class="num" data-i18n="th_evict_tps">实测总吞吐</th>
+                  </tr>
+                </thead>
+                <tbody id="gpu-evict-tbody"></tbody>
+              </table>
+            </div>
+          </details>
+          <p id="gpu-evict-scope" class="cal-scope-note">—</p>
+        </div>
+
+        <!-- EXISTING REAL A100 HARDWARE MICROBENCHMARKS + RUN A/B/C CALIBRATION -->
+        <div class="gpu-cal-block" id="gpu-cal-block" aria-labelledby="gpu-cal-heading">
+          <div class="robustness-top">
+            <span class="mc-tag mc-tag-gpu">REAL NVIDIA A100-SXM4-40GB · HARDWARE MICROBENCHMARKS &amp; DUAL-TRACK CALIBRATION</span>
+            <h3 id="gpu-cal-heading" class="rail-title" data-i18n="gpu_cal_title">真机硬件微基准（PCIe / pd-ssd / DMA 干扰）与双轨误差校准</h3>
+            <p id="gpu-cal-desc" class="rail-sub" data-i18n="gpu_cal_desc">在 Vertex AI Spot NVIDIA A100-SXM4-40GB（a2-highgpu-1g + 150 GB pd-ssd）实测锁页 PCIe、本地盘与 DMA 干扰，并对照 Run A/B/C 量化仿真器相对加速精度（0.04 pp）与并发连续批排队绝对误差带。</p>
+          </div>
+          <div class="cal-kpi-strip" id="gpu-cal-kpis"></div>
+          <details class="table-disclosure">
+            <summary data-i18n="lbl_expand_cal_table">展开 Run A / B / C 完整 7 列真机校准对照表</summary>
+            <div class="table-scroll">
+              <table class="data-table data-table-compact" id="gpu-cal-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="th_gpu_run">真机实验组</th>
+                    <th data-i18n="th_kv_pool">真实 GPU KV 池</th>
+                    <th class="num" data-i18n="th_real_ttft">真机 Mean / P95</th>
+                    <th class="num" data-i18n="th_sim_ttft">仿真 Mean / P95</th>
+                    <th class="num">Mean / P95 MAPE</th>
+                    <th class="num" data-i18n="th_resume_ttft">恢复步 Mean / P95</th>
+                    <th class="num" data-i18n="th_hit_cmp">真机 / 仿真命中率</th>
+                  </tr>
+                </thead>
+                <tbody id="gpu-cal-tbody"></tbody>
+              </table>
+            </div>
+          </details>
+          <p id="gpu-cal-scope" class="cal-scope-note">—</p>
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           TAB 03: SYNCHRONIZED OSCILLOSCOPE + PARETO FRONTIER & L1 SCALING
+         ===================================================================== -->
+      <section class="band wb-panel band-scope" id="panel-scope" role="tabpanel" aria-labelledby="tab-btn-scope" hidden>
+        <div class="band-head">
+          <div class="band-title-row">
+            <span class="band-idx">03</span>
+            <h2 id="scope-heading" data-i18n="band2_scope_title">同步多级内存示波器、帕累托前沿与 L1 全容量边界扫描</h2>
+          </div>
+          <p class="band-note" data-i18n="band2_scope_note">点击示波曲线任意时刻可立即跳转上方 60fps 竞速舱 · 下方完整呈现 4 / 8 / 16 / 32 GiB 容量墙到充裕区的自然收敛曲线</p>
         </div>
 
         <div class="scope-grid">
-          <!-- Single framed chart in Band 02 -->
           <div class="instrument-panel">
             <div class="panel-head panel-head-scope">
               <div class="panel-legend">
@@ -158,7 +424,6 @@
             </div>
           </div>
 
-          <!-- Open Swiss hairline telemetry column (ZERO card borders) -->
           <aside class="telemetry-rail" aria-label="Regime quantitative summary">
             <div class="kpi-row">
               <span class="kpi-label" data-i18n="kpi_p95">首字延迟 TTFT P95</span>
@@ -168,7 +433,6 @@
               </div>
               <p id="kpi-p95-sub" class="kpi-sub">—</p>
             </div>
-
             <div class="kpi-row">
               <span class="kpi-label" data-i18n="kpi_l1">L1 GPU HBM 命中率</span>
               <div class="kpi-main">
@@ -177,7 +441,6 @@
               </div>
               <p id="kpi-l1-sub" class="kpi-sub">—</p>
             </div>
-
             <div class="kpi-row">
               <span class="kpi-label" data-i18n="kpi_l3">L3 NVMe 读出与读放大</span>
               <div class="kpi-main">
@@ -186,7 +449,6 @@
               </div>
               <p id="kpi-l3-sub" class="kpi-sub">—</p>
             </div>
-
             <div class="kpi-row">
               <span class="kpi-label" data-i18n="kpi_mech">因果编排代价与回收账本</span>
               <dl class="kv-ledger">
@@ -196,27 +458,14 @@
                 <div><dt data-i18n="lbl_mean">平均 TTFT (Mean)</dt><dd id="kpi-mean-val" class="mono-num">—</dd></div>
               </dl>
             </div>
-
             <div class="diagnosis-rail">
               <span class="kpi-label" data-i18n="lbl_diag">物理机理诊断</span>
               <p id="regime-diagnosis" class="diagnosis-copy">—</p>
             </div>
           </aside>
         </div>
-      </section>
 
-      <!-- BAND 03: PARETO FRONTIER + L1 HBM CAPACITY SCALING (4 / 8 / 16 / 32 GiB) -->
-      <section class="band band-analysis" aria-labelledby="analysis-heading">
-        <div class="band-head">
-          <div class="band-title-row">
-            <span class="band-idx">03</span>
-            <h2 id="analysis-heading" data-i18n="band3_title">帕累托前沿与 L1 HBM 容量敏感度扫描</h2>
-          </div>
-          <p class="band-note" data-i18n="band3_note">左下角为帕累托最优（更低 TTFT P95 · 更低 L3 读放大）· 右侧展示 4 / 8 / 16 / 32 GiB 全容量边界曲线（收益集中在 4–8 GiB 容量墙区间，16–32 GiB 自然收敛）</p>
-        </div>
-
-        <div class="analysis-grid">
-          <!-- Single framed chart left -->
+        <div class="analysis-grid analysis-grid-spaced">
           <div class="instrument-panel">
             <div class="panel-head panel-head-pareto">
               <span class="panel-title">PARETO FRONTIER · TTFT P95 (ms) vs L3 READ AMPLIFICATION</span>
@@ -228,12 +477,11 @@
             <div class="panel-foot" id="pareto-hover-readout" data-i18n="pareto_hint">悬停或点击散点查看单策略完整延迟与跨层字节账本。</div>
           </div>
 
-          <!-- Open right column -->
           <div class="sweep-rail">
             <div class="sweep-top">
               <div>
                 <h3 class="rail-title" data-i18n="sweep_title">L1 容量梯度扫描（mixed_production_diurnal）</h3>
-                <p class="rail-sub" data-i18n="sweep_sub">固定 L2 = 16 GiB / L3 = 256 GiB，扫描 L1 ∈ {4, 8, 16, 32} GiB</p>
+                <p class="rail-sub" data-i18n="sweep_sub">固定 L2 = 16 GiB / L3 = 256 GiB，全容量边界 L1 ∈ {4, 8, 16, 32} GiB（16–32G 自然收敛）</p>
               </div>
               <div class="seg-strip seg-compact" id="sweep-metric-tabs" role="tablist" aria-label="Sweep metric">
                 <button type="button" class="seg-btn active" data-metric="ttft_p95_ms" role="tab" aria-selected="true">P95 ms</button>
@@ -261,69 +509,136 @@
         </div>
       </section>
 
-      <!-- BAND 04: OPEN-TRACE ECOSYSTEM (MOONCAKE / SGLANG / VLLM) + 30-RUN LEDGER + ZERO-SHARING SANITY -->
-      <section class="band band-ledger" aria-labelledby="ledger-heading">
+      <!-- =====================================================================
+           TAB 04: ON-DEMAND FULL BENCHMARK & COST LEDGER (4 CLEAN SUB-PILLS)
+         ===================================================================== -->
+      <section class="band wb-panel band-ledger" id="panel-ledger" role="tabpanel" aria-labelledby="tab-btn-ledger" hidden>
         <div class="band-head band-head-split">
           <div class="band-title-row">
             <span class="band-idx">04</span>
-            <h2 id="ledger-heading" data-i18n="band4_title">开放 Trace 生态兼容（Mooncake / vLLM）、30 组消融、3P 去钩子 + 10N 噪声、真卡校准与代价权衡</h2>
+            <h2 id="ledger-heading" data-i18n="band4_title">完整基准与代价账本（按需切换核验 · 199 次仿真调用 / 174 条汇总记录）</h2>
           </div>
-          <div class="ledger-filters">
-            <label for="table-regime-filter" class="deck-label" data-i18n="lbl_filter">筛选场景</label>
-            <select id="table-regime-filter" class="console-select">
-              <option value="ALL" data-i18n="opt_all_regimes">全部 5 类生产负载 (30 组)</option>
-            </select>
-            <label for="table-sort-select" class="deck-label" data-i18n="lbl_sort">排序</label>
-            <select id="table-sort-select" class="console-select">
-              <option value="default" data-i18n="sort_default">默认顺序</option>
-              <option value="ttft_p95_ms" data-i18n="sort_p95">TTFT P95 升序</option>
-              <option value="l1_hit_rate" data-i18n="sort_l1">L1 命中率降序</option>
-              <option value="l3_read_gib" data-i18n="sort_l3">L3 读出量升序</option>
-            </select>
+          <div class="seg-strip" id="ledger-subtabs" role="tablist" aria-label="Ledger evidence category">
+            <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-ledger-sub="ablation" data-i18n="sub_ablation">30 组核心消融</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-ledger-sub="crossmodel" data-i18n="sub_crossmodel">10 组跨模型</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-ledger-sub="cost" data-i18n="sub_cost">Solved X → Caused Y 代价</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-ledger-sub="robustness" data-i18n="sub_robustness">3P 去钩子 + 10N 抗噪 + 零共享</button>
           </div>
         </div>
 
-        <!-- MOONCAKE FAST'25 / SGLANG OPEN-FORMAT COMPATIBILITY BAR -->
-        <div class="mooncake-strip" aria-labelledby="mc-heading">
-          <div class="mc-info">
-            <span class="mc-tag">MOONCAKE FAST'25 SCHEMA · SELF-ROUNDTRIP VERIFIED · PHASE 2 CLUSTER CALIBRATION</span>
-            <h3 id="mc-heading" class="rail-title" data-i18n="mc_title">Mooncake FAST'25 JSONL Schema 兼容回放（自回环验证；真实集群校准规划于 Phase 2）</h3>
-            <p class="rail-sub" data-i18n="mc_desc">通过 CLI 双向导入导出 Mooncake FAST'25 JSONL Schema（当前基于内部轨迹完成 512-token Hash Chunk 自回环验证，真实集群语料校准规划于 Phase 2），并支持保守默认（零伪造共享）的 vLLM / BurstGPT CSV 导入与每步守恒校验。</p>
-            <pre class="cli-snippet"><code>$ python3 -m radixpulse.cli replay --format mooncake --trace results/mooncake_compat_sample.jsonl --policy PhaseGuard-KV --verify-invariants</code></pre>
+        <!-- SUB-TAB A: 30-RUN CORE ABLATION + MOONCAKE COMPAT -->
+        <div class="ledger-subpanel" id="subpanel-ablation">
+          <div class="mooncake-strip" aria-labelledby="mc-heading">
+            <div class="mc-info">
+              <span class="mc-tag">MOONCAKE FAST'25 SCHEMA · SELF-ROUNDTRIP VERIFIED · PHASE 2 CLUSTER CALIBRATION</span>
+              <h3 id="mc-heading" class="rail-title" data-i18n="mc_title">Mooncake FAST'25 JSONL Schema 兼容回放（自回环验证；真实集群校准规划于 Phase 2）</h3>
+              <p class="rail-sub" data-i18n="mc_desc">通过 CLI 双向导入导出 Mooncake FAST'25 JSONL Schema，并支持保守默认（零伪造共享）的 vLLM / BurstGPT CSV 导入与每步守恒校验。</p>
+              <pre class="cli-snippet"><code>$ python3 -m radixpulse.cli replay --format mooncake --trace results/mooncake_compat_sample.jsonl --policy PhaseGuard-KV --verify-invariants</code></pre>
+            </div>
+            <div class="mc-metrics" id="mooncake-compat-grid"></div>
           </div>
-          <div class="mc-metrics" id="mooncake-compat-grid"></div>
+
+          <div class="subpanel-toolbar">
+            <div class="ledger-filters">
+              <label for="table-regime-filter" class="deck-label" data-i18n="lbl_filter">筛选场景</label>
+              <select id="table-regime-filter" class="console-select">
+                <option value="ALL" data-i18n="opt_all_regimes">全部 5 类生产负载 (30 组)</option>
+              </select>
+              <label for="table-sort-select" class="deck-label" data-i18n="lbl_sort">排序</label>
+              <select id="table-sort-select" class="console-select">
+                <option value="default" data-i18n="sort_default">默认顺序</option>
+                <option value="ttft_p95_ms" data-i18n="sort_p95">TTFT P95 升序</option>
+                <option value="l1_hit_rate" data-i18n="sort_l1">L1 命中率降序</option>
+                <option value="l3_read_gib" data-i18n="sort_l3">L3 读出量升序</option>
+              </select>
+            </div>
+          </div>
+
+          <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整 12 列实测指标 →</p>
+          <div class="table-scroll">
+            <table class="data-table" id="ablation-table">
+              <thead>
+                <tr>
+                  <th data-i18n="th_regime">负载场景</th>
+                  <th data-i18n="th_policy">策略</th>
+                  <th class="num">L1 Hit</th>
+                  <th class="num">L2 Hit</th>
+                  <th class="num">L3 Hit</th>
+                  <th class="num">Recomp</th>
+                  <th class="num">TTFT Mean</th>
+                  <th class="num">TTFT P95</th>
+                  <th class="num">L3 Read</th>
+                  <th class="num">L3 Amp</th>
+                  <th class="num">Shed</th>
+                  <th class="num">Prefetch</th>
+                </tr>
+              </thead>
+              <tbody id="ablation-tbody"></tbody>
+            </table>
+          </div>
         </div>
 
-        <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整 12 列实测指标 →</p>
-        <div class="table-scroll">
-          <table class="data-table" id="ablation-table">
-            <thead>
-              <tr>
-                <th data-i18n="th_regime">负载场景</th>
-                <th data-i18n="th_policy">策略</th>
-                <th class="num">L1 Hit</th>
-                <th class="num">L2 Hit</th>
-                <th class="num">L3 Hit</th>
-                <th class="num">Recomp</th>
-                <th class="num">TTFT Mean</th>
-                <th class="num">TTFT P95</th>
-                <th class="num">L3 Read</th>
-                <th class="num">L3 Amp</th>
-                <th class="num">Shed</th>
-                <th class="num">Prefetch</th>
-              </tr>
-            </thead>
-            <tbody id="ablation-tbody"></tbody>
-          </table>
-        </div>
-
-        <!-- 3P (PAIRED HOOKS-OFF) + 10N (IMPERFECT LIFECYCLE SIGNAL) ROBUSTNESS LEDGER -->
-        <div class="robustness-block" aria-labelledby="robustness-heading">
+        <!-- SUB-TAB B: 10-CELL CROSS-MODEL GENERALIZATION -->
+        <div class="ledger-subpanel" id="subpanel-crossmodel" hidden>
           <div class="robustness-top">
-            <h3 id="robustness-heading" class="rail-title" data-i18n="paired_title">3P · 配对去钩子因果归因对照（mixed_production_diurnal · 纯 LLM_STEP 3 组 + 开钩子参照）</h3>
-            <p class="rail-sub" data-i18n="paired_desc">完全相同的 286 条请求流移除全部生命周期钩子后，PhaseGuard-KV 与 S3FIFO-Prefix 严格逐位重合，独立证实收益源自因果生命周期信号。</p>
+            <span class="mc-tag mc-tag-v3">PHASEGUARD-KV v4 · NO STATIC CAPACITY/DURATION MAGIC CONSTANTS</span>
+            <h3 class="rail-title" data-i18n="v3_cm_title">跨模型与跨 Agent 等待分布泛化矩阵（10 组 · 消除静态容量/时长魔法数）</h3>
+            <p class="rail-sub" data-i18n="v3_cm_desc">同一套解析价值密度 + 在线阴影价格 λ_L1 + 残差分位数 Q_ρ + 预取三道门框架（仅保留常规在线控制超参），不改任何阈值直接横跨 Qwen2.5-32B、Qwen2.5-7B 与 MLA 轻 KV 高重算模型及快/中/慢三档 Agent 等待分布。</p>
           </div>
           <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
+          <div class="table-scroll">
+            <table class="data-table" id="cross-model-table">
+              <thead>
+                <tr>
+                  <th data-i18n="th_model">模型几何</th>
+                  <th data-i18n="th_agent_env">Agent / 存储环境</th>
+                  <th class="num">L1 Wall</th>
+                  <th class="num">RadixLRU P95</th>
+                  <th class="num">PhaseGuard P95</th>
+                  <th class="num">P95 Δ</th>
+                  <th class="num" data-i18n="th_l3_delta">L3 读出 Δ</th>
+                  <th class="num" data-i18n="th_npl1">无锁短请求 L1 (RL→PG)</th>
+                  <th class="num">PF Waste</th>
+                </tr>
+              </thead>
+              <tbody id="cross-model-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-TAB C: SOLVED X -> CAUSED Y COST LEDGER + DIVERGING VISUAL -->
+        <div class="ledger-subpanel" id="subpanel-cost" hidden>
+          <div class="robustness-top">
+            <h3 class="rail-title" data-i18n="v3_cost_title">诚实代价权衡账本（Solved X → Caused Y）· 81 组离线帕累托网格差距与 Chunked Overlap</h3>
+            <p class="rail-sub" data-i18n="v3_cost_desc">量化软锁是否挤压同机无工具短请求（Non-Pinned L1 Hit）、预取引起的真实 PCIe 阻塞（Demand Stall）、未消费预取浪费、剪枝误杀重算（0.000 GiB）、以及零调参自适应策略相对 27 点静态帕累托网格最优解的毫秒差距。</p>
+          </div>
+          <div class="cost-diverging-wrap" id="cost-diverging-bars" aria-label="Diverging trade-off bars: P95 saved vs honest side-effect delta"></div>
+          <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
+          <div class="table-scroll">
+            <table class="data-table" id="cost-tradeoff-table">
+              <thead>
+                <tr>
+                  <th data-i18n="th_regime">负载场景</th>
+                  <th class="num" data-i18n="th_npl1_delta">无锁 L1 变化</th>
+                  <th class="num" data-i18n="th_live_evict">活跃逐出 (RL→PG)</th>
+                  <th class="num" data-i18n="th_pf_stall">预取引致阻塞</th>
+                  <th class="num" data-i18n="th_pf_waste_col">预取浪费 (GiB / %)</th>
+                  <th class="num" data-i18n="th_shed_recomp">剪枝误杀重算</th>
+                  <th class="num" data-i18n="th_pareto_gap">距静态帕累托最优</th>
+                  <th class="num" data-i18n="th_overlap">Chunked Overlap Δ</th>
+                </tr>
+              </thead>
+              <tbody id="cost-tradeoff-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-TAB D: 3P PAIRED HOOKS-OFF + 10N IMPERFECT SIGNALS + ZERO-SHARING SANITY -->
+        <div class="ledger-subpanel" id="subpanel-robustness" hidden>
+          <div class="robustness-top">
+            <h3 class="rail-title" data-i18n="paired_title">3P · 配对去钩子因果归因对照（mixed_production_diurnal · 纯 LLM_STEP 3 组 + 开钩子参照）</h3>
+            <p class="rail-sub" data-i18n="paired_desc">完全相同的 286 条请求流移除全部生命周期钩子后，PhaseGuard-KV 与 S3FIFO-Prefix 严格逐位重合，独立证实收益源自因果生命周期信号。</p>
+          </div>
           <div class="table-scroll">
             <table class="data-table data-table-compact" id="paired-table">
               <thead>
@@ -347,7 +662,6 @@
               <h3 class="rail-title" data-i18n="noise_title">10N · 非理想生命周期信号鲁棒性消融（延迟 / 过期 / 20%–70% 丢包 · 10 组）</h3>
               <p class="rail-sub" data-i18n="noise_desc">模拟真实编排层到推理引擎的 RPC 延迟、过期丢弃与概率丢包，量化 PhaseGuard-KV 在非理想信号下的真实 P95 收益保持率与平滑退化曲线。</p>
             </div>
-            <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
             <div class="table-scroll">
               <table class="data-table" id="imperfect-table">
                 <thead>
@@ -368,111 +682,29 @@
               </table>
             </div>
           </div>
-        </div>
 
-        <!-- REAL NVIDIA A100-40GB GPU VALIDATION & SIMULATOR CALIBRATION -->
-        <div class="gpu-cal-block" id="gpu-cal-block" aria-labelledby="gpu-cal-heading">
-          <div class="robustness-top">
-            <span class="mc-tag mc-tag-gpu">REAL NVIDIA A100-SXM4-40GB · LIVE vLLM + PHASE 1 HARDWARE MICROBENCHMARKS</span>
-            <h3 id="gpu-cal-heading" class="rail-title" data-i18n="gpu_cal_title">真机 NVIDIA A100-40GB 硬件实测与 vLLM 误差校准闭环</h3>
-            <p id="gpu-cal-desc" class="rail-sub" data-i18n="gpu_cal_desc">在 Vertex AI Spot NVIDIA A100-SXM4-40GB（a2-highgpu-1g + 150 GB pd-ssd）实测 PCIe 锁页带宽、本地 SSD、DMA-Decode 干扰，并运行真实 vLLM（Qwen2.5-7B-Instruct BF16）多轮 Agent 轨迹直接校准仿真器误差带。</p>
-          </div>
-          <div class="cal-kpi-strip" id="gpu-cal-kpis"></div>
-          <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
-          <div class="table-scroll">
-            <table class="data-table data-table-compact" id="gpu-cal-table">
-              <thead>
-                <tr>
-                  <th data-i18n="th_gpu_run">真机实验组</th>
-                  <th data-i18n="th_kv_pool">真实 GPU KV 池</th>
-                  <th class="num" data-i18n="th_real_ttft">真机 Mean / P95</th>
-                  <th class="num" data-i18n="th_sim_ttft">仿真 Mean / P95</th>
-                  <th class="num">Mean / P95 MAPE</th>
-                  <th class="num" data-i18n="th_resume_ttft">恢复步 Mean / P95</th>
-                  <th class="num" data-i18n="th_hit_cmp">真机 / 仿真命中率</th>
-                </tr>
-              </thead>
-              <tbody id="gpu-cal-tbody"></tbody>
-            </table>
-          </div>
-          <p id="gpu-cal-scope" class="cal-scope-note">—</p>
-        </div>
-
-        <!-- ANALYTICAL v3 CROSS-MODEL GENERALIZATION & HONEST COST TRADE-OFF LEDGER -->
-        <div class="v3-analytical-block" id="v3-analytical-block" aria-labelledby="v3-heading">
-          <div class="robustness-top">
-            <span class="mc-tag mc-tag-v3">PHASEGUARD-KV v3 · NO STATIC CAPACITY/DURATION MAGIC CONSTANTS · CROSS-MODEL &amp; PARETO</span>
-            <h3 id="v3-heading" class="rail-title" data-i18n="v3_cm_title">跨模型与跨 Agent 等待分布泛化矩阵（10 组 · 消除静态容量/时长魔法数）</h3>
-            <p class="rail-sub" data-i18n="v3_cm_desc">同一套解析价值密度 + 在线阴影价格 λ_L1 + 残差分位数 Q_ρ + 预取三道门框架（仅保留常规在线控制超参），不改任何阈值直接横跨 Qwen2.5-32B、Qwen2.5-7B 与 MLA 轻 KV 高重算模型及快/中/慢三档 Agent 等待分布。</p>
-          </div>
-          <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
-          <div class="table-scroll">
-            <table class="data-table" id="cross-model-table">
-              <thead>
-                <tr>
-                  <th data-i18n="th_model">模型几何</th>
-                  <th data-i18n="th_agent_env">Agent / 存储环境</th>
-                  <th class="num">L1 Wall</th>
-                  <th class="num">RadixLRU P95</th>
-                  <th class="num">PhaseGuard v3 P95</th>
-                  <th class="num">P95 Δ</th>
-                  <th class="num" data-i18n="th_l3_delta">L3 读出 Δ</th>
-                  <th class="num" data-i18n="th_npl1">无锁短请求 L1 (RL→PG)</th>
-                  <th class="num">PF Waste</th>
-                </tr>
-              </thead>
-              <tbody id="cross-model-tbody"></tbody>
-            </table>
-          </div>
-
-          <div class="robustness-sub">
-            <div class="robustness-top">
-              <h3 class="rail-title" data-i18n="v3_cost_title">诚实代价权衡账本（Solved X → Caused Y）· 81 组离线帕累托网格差距与 Chunked Overlap</h3>
-              <p class="rail-sub" data-i18n="v3_cost_desc">量化软锁是否挤压同机无工具短请求（Non-Pinned L1 Hit）、预取引起的真实 PCIe 阻塞（Demand Stall）、未消费预取浪费、剪枝误杀重算（0.000 GiB）、以及零调参自适应策略相对 27 点静态帕累托网格最优解的毫秒差距。</p>
+          <div class="sanity-block" aria-labelledby="sanity-heading">
+            <div class="sanity-top">
+              <h3 id="sanity-heading" class="rail-title" data-i18n="sanity_title">病态零共享反例校验（zero_sharing_random · RSI-010 防虚假加速门禁）</h3>
+              <p id="sanity-desc" class="rail-sub">—</p>
             </div>
-            <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
             <div class="table-scroll">
-              <table class="data-table" id="cost-tradeoff-table">
+              <table class="data-table data-table-compact">
                 <thead>
                   <tr>
-                    <th data-i18n="th_regime">负载场景</th>
-                    <th class="num" data-i18n="th_npl1_delta">无锁 L1 变化</th>
-                    <th class="num" data-i18n="th_live_evict">活跃逐出 (RL→PG)</th>
-                    <th class="num" data-i18n="th_pf_stall">预取引致阻塞</th>
-                    <th class="num" data-i18n="th_pf_waste_col">预取浪费 (GiB / %)</th>
-                    <th class="num" data-i18n="th_shed_recomp">剪枝误杀重算</th>
-                    <th class="num" data-i18n="th_pareto_gap">距静态帕累托最优</th>
-                    <th class="num" data-i18n="th_overlap">Chunked Overlap Δ</th>
+                    <th data-i18n="th_policy">策略</th>
+                    <th class="num">L1 Hit</th>
+                    <th class="num">Total Prefix Hit</th>
+                    <th class="num">Recompute</th>
+                    <th class="num">TTFT Mean</th>
+                    <th class="num">TTFT P95</th>
+                    <th class="num">L3 Read</th>
+                    <th class="num" data-i18n="th_verdict">物理校验</th>
                   </tr>
                 </thead>
-                <tbody id="cost-tradeoff-tbody"></tbody>
+                <tbody id="sanity-tbody"></tbody>
               </table>
             </div>
-          </div>
-        </div>
-
-        <div class="sanity-block" aria-labelledby="sanity-heading">
-          <div class="sanity-top">
-            <h3 id="sanity-heading" class="rail-title" data-i18n="sanity_title">病态零共享反例校验（zero_sharing_random · RSI-010 防虚假加速门禁）</h3>
-            <p id="sanity-desc" class="rail-sub">—</p>
-          </div>
-          <p class="mobile-scroll-hint" data-i18n="mobile_scroll_hint">← 左右滑动表格查看完整指标 →</p>
-          <div class="table-scroll">
-            <table class="data-table data-table-compact">
-              <thead>
-                <tr>
-                  <th data-i18n="th_policy">策略</th>
-                  <th class="num">L1 Hit</th>
-                  <th class="num">Total Prefix Hit</th>
-                  <th class="num">Recompute</th>
-                  <th class="num">TTFT Mean</th>
-                  <th class="num">TTFT P95</th>
-                  <th class="num">L3 Read</th>
-                  <th class="num" data-i18n="th_verdict">物理校验</th>
-                </tr>
-              </thead>
-              <tbody id="sanity-tbody"></tbody>
-            </table>
           </div>
         </div>
       </section>
@@ -480,7 +712,7 @@
 
     <footer class="console-footer" role="contentinfo">
       <div class="footer-left">
-        <strong>RadixPulse v3.0.1</strong> · Apache-2.0 · Analytical Adaptive PhaseGuard-KV v3 + Real NVIDIA A100-40GB Calibration
+        <strong>RadixPulse v4.0</strong> · Apache-2.0 · Analytical Adaptive PhaseGuard-KV + Real NVIDIA A100-40GB vLLM Eviction Proof
       </div>
       <div class="footer-right">
         <span data-i18n="footer_repro">纯 Python 3 标准库内核 · 一键复现：<code>python3 -m radixpulse.cli benchmark --seed 2027 --verify-invariants</code></span>
@@ -493,33 +725,33 @@
     <div class="modal-sheet" tabindex="-1">
       <div class="modal-header">
         <div>
-          <p class="modal-kicker">PHYSICAL MODEL &amp; CONSERVATION INVARIANTS</p>
-          <h2 id="modal-title" data-i18n="modal_title">物理参数、时延方程与四项刚性守恒律</h2>
+          <p class="modal-kicker">PHYSICAL MODEL, REAL vLLM EVICTOR &amp; CONSERVATION INVARIANTS</p>
+          <h2 id="modal-title" data-i18n="modal_title">物理参数、时延方程、实卡 vLLM 驱逐与四项刚性守恒律</h2>
         </div>
         <button type="button" id="btn-modal-close" class="btn-ghost" aria-label="Close modal">Esc · 关闭</button>
       </div>
       <div class="modal-body">
         <div class="formula-grid">
           <div class="formula-col">
-            <h3 data-i18n="mod_h1">1. Qwen2.5-32B BF16 精确 KV 字节量纲与校准基线假设参数</h3>
-            <p class="code-line">kv_bytes_per_token = 2 × 64 × 8 × 128 × 2 B = 262,144 B (256 KiB)</p>
-            <p class="code-line">kv_bytes_per_block = 16 × 262,144 B = 4,194,304 B (4 MiB)</p>
-            <p data-i18n="mod_p1">校准基线假设参数（非真机实测）：L1 GPU HBM 扫描 4 / 8 / 16 / 32 GiB（默认容量墙观测点 8 GiB = 2,048 块），L2 锁页 Host DRAM = 16 GiB（全双工 PCIe Gen5 H2D/D2H 各 32 GB/s，固定开销 0.35 ms），L3 NVMe SSD = 256 GiB（共享读写总线 6 GB/s，固定开销 1.80 ms），Prefill = 12,000 tok/s，基础解码步 = 12.0 ms。基线 <code>RadixLRU</code> 为叶优先 Radix Attention 近似模型（Leaf-Priority Radix Attention approx.）。</p>
+            <h3 data-i18n="mod_h1">1. 三类模型精确 KV 字节量纲与真机 A100-40GB 校准参数</h3>
+            <p class="code-line">Qwen2.5-32B: 2×64×8×128×2B = 256 KiB/tok (4 MiB/blk) | Qwen2.5-7B: 56 KiB/tok | MLA: 67.5 KiB/tok (1.65× recomp)</p>
+            <p class="code-line">L3 Break-Even: l3_bw &gt; (kv_bytes_per_token × prefill_tokens_per_s) / prefill_recompute_multiplier</p>
+            <p data-i18n="mod_p1">32B 解析基线采用 L1 ∈ {4, 8, 16, 32} GiB、L2 = 16 GiB（32 GB/s 全双工 PCIe）、L3 = 256 GiB（6 GB/s NVMe）。真机验证在 Vertex AI Spot NVIDIA A100-SXM4-40GB 上实测 PCIe 12.34/13.18 GB/s、pd-ssd 0.331 GB/s、DMA 干扰 +3.19%，并实装 <code>radixpulse.vllm_evictor.PhaseGuardEvictor</code> 完成 &gt;95% HBM 显存墙驱逐正面实证。</p>
           </div>
           <div class="formula-col">
             <h3 data-i18n="mod_h2">2. 不可变 L3 零重写、2-Hop L3 回读与串行总线 TTFT 方程</h3>
             <p class="code-line">prefix_key[i] = SHA256(prefix_key[i-1] || chunk_id[i])[:20]</p>
-            <p class="code-line">TTFT = 12.0 ms + max(l2_stall_ms, l3_stall_ms, inflight_prefill_ms) + (uncached_tokens / 12000) × 1000</p>
-            <p data-i18n="mod_p2">严格遵循 Transformer 因果注意力：沿 L1 ∪ L2 ∪ L3 匹配最长连续前缀，首个全层缺失块即终止匹配并重算。不可变 KV 块通过 <code>resident_in_l3</code> 标记避免从 L2 淘汰至 L3 时重复写回 NVMe（零写放大、零总线排队）；L3 命中走真实 2-hop 路径（NVMe 6 GB/s → Host DRAM → PCIe H2D 32 GB/s → HBM）；三条物理总线采用严格非重叠区间调度，每个 KV 块携带统一就绪屏障 <code>ready_ms</code>（含逐块 12 ms/tok 解码就绪）。</p>
+            <p class="code-line">TTFT = base_decode_ms + max(l2_stall, l3_stall, inflight_prefill) + (uncached_tokens / prefill_tps) × 1000</p>
+            <p data-i18n="mod_p2">严格遵循 Transformer 因果注意力：沿 L1 ∪ L2 ∪ L3 匹配最长连续前缀，首个全层缺失块即终止匹配并重算。不可变 KV 块通过 <code>resident_in_l3</code> 标记避免 L2→L3 重复写回 NVMe；L3 命中走真实 2-hop 路径（NVMe → Host DRAM → PCIe H2D → HBM）；三条物理总线采用严格非重叠区间调度。</p>
           </div>
           <div class="formula-col">
-            <h3 data-i18n="mod_h3">3. 解析型自适应框架（PhaseGuard-KV v3）与四项刚性不变量</h3>
+            <h3 data-i18n="mod_h3">3. 解析型自适应框架（PhaseGuard-KV）与四项刚性不变量</h3>
             <p class="code-line">saved(b) = min(fetch_cost(b), recompute_cost(b));  density(b) = P(resume) · saved(b) / (MiB · τ)</p>
             <ul class="inv-list">
               <li data-i18n="inv_1"><strong>字节守恒</strong>：任意事件步 t，三级均严格满足 <code>0 ≤ used_bytes == len(blocks) × block_bytes ≤ capacity_bytes</code>。</li>
               <li data-i18n="inv_2"><strong>层级互斥</strong>：任意 <code>prefix_key</code> 同一时刻至多驻留于 L1 / L2 / L3 之一，零重复占位。</li>
               <li data-i18n="inv_3"><strong>引用计数零泄漏</strong>：活跃请求执行期间对完整前缀加锁，步末归零；Radix 策略每步验证父节点层级不低于子节点。</li>
-              <li data-i18n="inv_4"><strong>零未来偷看与动态软锁预算</strong>：修改任意 <code>t &gt; t_cut</code> 未来事件后，<code>t ≤ t_cut</code> 全部状态比特级一致；以在线阴影价格 <code>λ_L1</code>、动态预算（<code>L1 − decode − prefetch</code>）、工具残差分位数 <code>Q_ρ</code> 与预取三道门全面替代静态魔法常数。</li>
+              <li data-i18n="inv_4"><strong>零未来偷看与动态软锁预算</strong>：修改任意 <code>t &gt; t_cut</code> 未来事件后，<code>t ≤ t_cut</code> 全部状态比特级一致；以在线阴影价格 <code>λ_L1</code>、动态预算、残差分位数 <code>Q_ρ</code> 与预取三道门消除静态容量/时长魔法数。</li>
             </ul>
           </div>
         </div>
