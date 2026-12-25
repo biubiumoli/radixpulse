@@ -20,7 +20,9 @@ from radixpulse import (
     PRODUCTION_REGIMES,
     HardwareConfig,
     KVCacheSimulator,
+    SignalNoiseConfig,
     TraceEvent,
+    apply_signal_imperfections,
     cli,
     compute_prefix_keys,
     generate_regime_trace,
@@ -363,7 +365,11 @@ def test_textbook_algebra_l3_nvme_overlap_with_l2_pcie() -> None:
     assert s4.recompute_blocks == 0
 
     expected_l2_ms = 0.35 + (2 * BPB / 32e9) * 1000.0
-    expected_l3_ms = 1.80 + (2 * BPB / 6e9) * 1000.0
+    # 2-hop L3 read: Hop 1 NVMe -> DRAM (6 GB/s + 1.80ms) + Hop 2 DRAM -> PCIe H2D -> HBM (32 GB/s + 0.35ms)
+    # Note: L2 fetch (0.612ms) finishes before Hop 1 (3.198ms), so Hop 2 starts immediately upon Hop 1 completion.
+    expected_l3_nvme_ms = 1.80 + (2 * BPB / 6e9) * 1000.0
+    expected_l3_h2d_ms = 0.35 + (2 * BPB / 32e9) * 1000.0
+    expected_l3_ms = expected_l3_nvme_ms + expected_l3_h2d_ms
     expected_ttft = 12.0 + max(expected_l2_ms, expected_l3_ms) + 0.0
     assert res.l2_read_bytes == 2 * BPB
     assert res.l3_read_bytes == 2 * BPB
@@ -373,7 +379,7 @@ def test_textbook_algebra_l3_nvme_overlap_with_l2_pcie() -> None:
 
 
 def test_textbook_algebra_serialized_nvme_bus_queuing() -> None:
-    """Two L3 reads arriving 1 ms apart MUST serialize on nvme_bus_free_ms."""
+    """Two L3 reads arriving 1 ms apart MUST serialize on nvme_bus_free_ms and each pay 2-hop PCIe H2D."""
     cfg = HardwareConfig(
         l1_hbm_capacity_bytes=4 * BPB,
         l2_dram_capacity_bytes=4 * BPB,
@@ -384,14 +390,17 @@ def test_textbook_algebra_serialized_nvme_bus_queuing() -> None:
         _llm_event("e2", 10.0, "s2", ["b0", "b1", "b2", "b3"]),
         _llm_event("e3", 20.0, "s3", ["c0", "c1", "c2", "c3"]),  # pushes s1 to L3, s2 to L2
         _llm_event("e4", 30.0, "s4", ["d0", "d1", "d2", "d3"]),  # pushes s2 to L3, s3 to L2
-        _llm_event("e5", 100.0, "s1", ["a0", "a1", "a2", "a3"]),  # L3 read 4 blocks
-        _llm_event("e6", 101.0, "s2", ["b0", "b1", "b2", "b3"]),  # arrives 1ms later -> must queue!
+        _llm_event("e5", 100.0, "s1", ["a0", "a1", "a2", "a3"]),  # L3 2-hop read 4 blocks
+        _llm_event("e6", 101.0, "s2", ["b0", "b1", "b2", "b3"]),  # arrives 1ms later -> must queue on NVMe!
     ]
     res = simulate_trace(evts, policy="RadixLRU", config=cfg, verify_invariants=True)
-    xfer = 1.80 + (4 * BPB / 6e9) * 1000.0  # ~4.596 ms
-    assert abs(res.steps[4].l3_stall_ms - xfer) < 1e-9
-    # Second request starts when first finishes at 100 + xfer, finishes at 100 + 2*xfer -> stall = (100 + 2*xfer) - 101
-    expected_second_stall = (100.0 + 2.0 * xfer) - 101.0
+    nvme_xfer = 1.80 + (4 * BPB / 6e9) * 1000.0  # ~4.596 ms
+    h2d_xfer = 0.35 + (4 * BPB / 32e9) * 1000.0  # ~0.874 ms
+    assert abs(res.steps[4].l3_stall_ms - (nvme_xfer + h2d_xfer)) < 1e-9
+    # Shared NVMe bus: e5 reads s1 (1*nvme_xfer) AND evicts fresh s3 L2->L3 (1*nvme_xfer) on NVMe,
+    # so e6 arriving at 101ms queues behind both -> Hop 1 finishes at 100 + 3*nvme_xfer,
+    # then Hop 2 PCIe H2D adds h2d_xfer -> finishes at 100 + 3*nvme_xfer + h2d_xfer.
+    expected_second_stall = (100.0 + 3.0 * nvme_xfer + h2d_xfer) - 101.0
     assert abs(res.steps[5].l3_stall_ms - expected_second_stall) < 1e-9
 
 
@@ -424,6 +433,7 @@ def test_textbook_algebra_async_prefetch_full_and_partial_overlap() -> None:
     assert res_full.steps[2].l2_stall_ms == 0.0
 
     # Partial overlap: 64-block prefetch takes 0.35 + (64*4MiB / 32e9)*1000 = 8.738608 ms, lead time = 3.0 ms
+    # Note: s2 prefills 256 blocks (4,096 tok -> 341.33 ms, done at 351.33 ms), so prefetch fires at t=400.0 ms after s2 is ready.
     cfg_part = HardwareConfig(
         l1_hbm_capacity_bytes=256 * BPB,
         l2_dram_capacity_bytes=512 * BPB,
@@ -432,21 +442,21 @@ def test_textbook_algebra_async_prefetch_full_and_partial_overlap() -> None:
     s1_blocks = [f"p{i}" for i in range(64)]
     evts_part = [
         _llm_event("e1", 0.0, "s1", s1_blocks),
-        _llm_event("e2", 10.0, "s2", [f"f{i}" for i in range(256)]),  # flushes s1 to L2
+        _llm_event("e2", 10.0, "s2", [f"f{i}" for i in range(256)]),  # flushes s1 to L2; prefill finishes at 351.33ms
         TraceEvent(
             event_id="e3",
-            timestamp_ms=200.0,
+            timestamp_ms=400.0,
             event_type="PREFETCH_HINT",
             regime="unit_test",
             session_id="s1",
             block_ids=s1_blocks,
             lead_time_ms=3.0,
         ),
-        _llm_event("e4", 203.0, "s1", s1_blocks + ["p_new"]),
+        _llm_event("e4", 403.0, "s1", s1_blocks + ["p_new"]),
     ]
     res_part = simulate_trace(evts_part, policy="PhaseGuard-KV", config=cfg_part, verify_invariants=True)
     dma_ms = 0.35 + (64 * BPB / 32e9) * 1000.0
-    expected_partial_stall = (200.0 + dma_ms) - 203.0
+    expected_partial_stall = (400.0 + dma_ms) - 403.0
     assert expected_partial_stall > 0.0
     assert res_part.prefetch_bytes == 64 * BPB
     assert res_part.wasted_prefetch_bytes == 0
@@ -728,20 +738,20 @@ def test_subagent_fanout_trunk_protection() -> None:
             fanout_width=6,
         ),
     ]
-    # Flood 36 unique scan blocks (> 32-block L1!) before child 0 arrives
-    t = 20.0
+    # Flood 36 unique scan blocks (> 32-block L1!) before child 0 arrives (each 192-tok scan prefills in 16 ms)
+    t = 30.0
     for i in range(3):
         evts.append(_llm_event(f"scan_{i}", t, f"scan_{i}", [f"sc_{i}_{j}" for j in range(12)]))
         evts.append(
             TraceEvent(
                 event_id=f"scan_done_{i}",
-                timestamp_ms=t + 5.0,
+                timestamp_ms=t + 20.0,
                 event_type="SESSION_COMPLETE",
                 regime="unit_test",
                 session_id=f"scan_{i}",
             )
         )
-        t += 15.0
+        t += 25.0
     evts.append(
         _llm_event("child_0", t + 10.0, "child_0", trunk + ["c0_a", "c0_b"], parent_session_id="parent", branch_id="sub_0")
     )
@@ -897,12 +907,16 @@ def test_cli_benchmark_end_to_end_and_output_schemas(tmp_path: Path) -> None:
     assert set(snaps["regimes"].keys()) == set(PRODUCTION_REGIMES)
     for regime, rdata in snaps["regimes"].items():
         frame_count = rdata["sampled_frame_count"]
-        assert 2 <= frame_count <= 120
-        # All 4 compared policies MUST have synchronized event_index timestamps
+        assert 2 <= frame_count <= 150
+        # All 5 compared policies MUST have synchronized event_index timestamps
         ref_indices = [f["event_index"] for f in rdata["timelines"]["PhaseGuard-KV"]]
-        for pol in ("LRU", "RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV"):
+        for pol in ("FIFO", "LRU", "RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV"):
             assert len(rdata["timelines"][pol]) == frame_count
             assert [f["event_index"] for f in rdata["timelines"][pol]] == ref_indices
+    assert len(summary["mooncake_open_compat_5run"]) == 5
+    assert len(summary["imperfect_signal_ablation"]) == 10
+    assert (out_dir / "mooncake_compat_sample.jsonl").exists()
+    assert (out_dir / "imperfect_signal_ablation.csv").exists()
 
 
 def test_config_and_event_serialization_roundtrip_and_missing_fields() -> None:
@@ -942,23 +956,23 @@ def test_concurrent_readers_both_respect_inflight_prefetch_dma_barrier() -> None
     shared = [f"sh_{i}" for i in range(64)]  # 256 MiB -> DMA takes 0.35 + (256 MiB / 32e9)*1000 = 8.738608 ms
     evts = [
         _llm_event("e1", 0.0, "s1", shared),
-        _llm_event("e2", 10.0, "flusher", [f"fl_{i}" for i in range(256)]),  # moves shared -> L2
+        _llm_event("e2", 10.0, "flusher", [f"fl_{i}" for i in range(256)]),  # moves shared -> L2; prefill finishes at 351.33ms
         TraceEvent(
             event_id="e3",
-            timestamp_ms=200.0,
+            timestamp_ms=400.0,
             event_type="PREFETCH_HINT",
             regime="unit_test",
             session_id="s1",
             block_ids=shared,
             lead_time_ms=2.0,
         ),
-        _llm_event("e4", 202.0, "s1", shared + ["s1_new"]),  # consumes prefetched_unconsumed flag while DMA still in flight
-        _llm_event("e5", 204.0, "s2", shared + ["s2_new"]),  # arrives 2ms later, still before DMA ready (~208.74ms)
+        _llm_event("e4", 402.0, "s1", shared + ["s1_new"]),  # consumes prefetched_unconsumed flag while DMA still in flight
+        _llm_event("e5", 404.0, "s2", shared + ["s2_new"]),  # arrives 2ms later, still before DMA ready (~408.74ms)
     ]
     res = simulate_trace(evts, policy="PhaseGuard-KV", config=cfg, verify_invariants=True)
-    dma_done = 200.0 + 0.35 + (64 * BPB / 32e9) * 1000.0
-    assert abs(res.steps[2].l2_stall_ms - (dma_done - 202.0)) < 1e-9
-    assert abs(res.steps[3].l2_stall_ms - (dma_done - 204.0)) < 1e-9
+    dma_done = 400.0 + 0.35 + (64 * BPB / 32e9) * 1000.0
+    assert abs(res.steps[2].l2_stall_ms - (dma_done - 402.0)) < 1e-9
+    assert abs(res.steps[3].l2_stall_ms - (dma_done - 404.0)) < 1e-9
     assert res.wasted_prefetch_bytes == 0
 
 
@@ -1010,6 +1024,866 @@ def test_decayed_fanout_trunk_evicts_before_pinned_tool_wait_band3() -> None:
     # All 3 pinned blocks of wait_s MUST still hit in L1!
     assert res.steps[-1].l1_hit_blocks == 3
     assert res.steps[-1].l2_hit_blocks == 0
+
+
+# ---------------------------------------------------------------------------
+# 9. Open-Format Trace Adapters (Mooncake FAST'25 / SGLang & vLLM / BurstGPT)
+#    and Enriched Real-Time Radix-Tree Telemetry Snapshots
+# ---------------------------------------------------------------------------
+
+
+def test_mooncake_fast25_jsonl_ingestion_and_prefix_sharing(tmp_path: Path) -> None:
+    from radixpulse.adapters import load_mooncake_jsonl
+
+    mc_path = tmp_path / "mooncake.jsonl"
+    rows = [
+        {"timestamp": 0, "input_length": 1024, "output_length": 64, "hash_ids": [101, 202]},
+        {"timestamp": 40, "input_length": 1536, "output_length": 64, "hash_ids": [101, 202, 303]},
+        {"timestamp": 80, "input_length": 1024, "output_length": 64, "hash_ids": [101, 999]},
+    ]
+    mc_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    events = load_mooncake_jsonl(mc_path, chunk_tokens=512)
+    assert len(events) == 3
+    # Req 2 shares both 512-token chunks (64 x 16-tok blocks) with Req 1
+    assert events[0].block_ids[:64] == events[1].block_ids[:64]
+    # Req 3 shares only the first 512-token chunk (32 blocks) with Req 1
+    assert events[0].block_ids[:32] == events[2].block_ids[:32]
+    assert events[0].block_ids[32] != events[2].block_ids[32]
+
+    res = simulate_trace(events, policy="RadixLRU", verify_invariants=True, deep_invariants=True)
+    assert res.steps[0].l1_hit_blocks == 0
+    assert res.steps[1].l1_hit_blocks == 64
+    assert res.steps[2].l1_hit_blocks == 32
+
+
+def test_mooncake_roundtrip_export_and_cli_auto_detect(tmp_path: Path) -> None:
+    from radixpulse.adapters import detect_and_load_trace, export_mooncake_jsonl
+
+    events = generate_regime_trace("rag_shared_corpus", seed=2027)
+    mc_path = tmp_path / "rag_mooncake.jsonl"
+    export_mooncake_jsonl(events, mc_path, chunk_tokens=512)
+    reloaded = detect_and_load_trace(mc_path, fmt="auto")
+    llm_count = sum(1 for e in events if e.event_type == "LLM_STEP")
+    assert len(reloaded) == llm_count
+
+    out_json = tmp_path / "mc_replay.json"
+    rc = cli.main(
+        [
+            "replay",
+            "--trace",
+            str(mc_path),
+            "--format",
+            "auto",
+            "--policy",
+            "RadixLRU",
+            "--verify-invariants",
+            "--output-json",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    summary = json.loads(out_json.read_text(encoding="utf-8"))
+    assert summary["invariants_verified"] is True
+    assert summary["total_prefix_hit_rate"] > 0.25
+
+
+def test_mooncake_cli_export_command(tmp_path: Path) -> None:
+    raw_trace = tmp_path / "src.jsonl"
+    save_trace_jsonl(generate_regime_trace("multi_turn_tool_loop", seed=2027)[:40], raw_trace)
+    out_mc = tmp_path / "exported_mc.jsonl"
+    rc = cli.main(["export-mooncake", "--trace", str(raw_trace), "--output", str(out_mc), "--chunk-tokens", "512"])
+    assert rc == 0
+    assert out_mc.exists() and out_mc.stat().st_size > 0
+
+
+def test_mooncake_rejects_invalid_and_negative_inputs(tmp_path: Path) -> None:
+    from radixpulse.adapters import load_mooncake_jsonl
+
+    bad = tmp_path / "bad_mc.jsonl"
+    bad.write_text('{"timestamp": -5, "input_length": 512, "hash_ids": [1]}\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_mooncake_jsonl(bad)
+
+    bad_json = tmp_path / "bad_json.jsonl"
+    bad_json.write_text("{not-json}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_mooncake_jsonl(bad_json)
+
+
+def test_burstgpt_csv_adapter_and_multi_turn_prefix_chaining(tmp_path: Path) -> None:
+    from radixpulse.adapters import detect_and_load_trace, load_burstgpt_csv_with_metadata
+
+    csv_path = tmp_path / "burstgpt.csv"
+    csv_path.write_text(
+        "Timestamp,Model,Request tokens,Response tokens,Log Type,Conversation ID\n"
+        "0.0,GPT-4,512,64,Conversation log,c1\n"
+        "0.5,GPT-4,768,64,Conversation log,c1\n"
+        "1.0,GPT-4,512,64,Conversation log,c2\n",
+        encoding="utf-8",
+    )
+    # 1. Conservative default (P1-04): zero fabricated sharing across sessions or turns
+    default_events, default_meta = load_burstgpt_csv_with_metadata(csv_path)
+    assert len(default_events) == 3
+    assert default_meta.synthetic_sharing_mode is False
+    res_def = simulate_trace(default_events, policy="PhaseGuard-KV", verify_invariants=True, deep_invariants=True)
+    assert res_def.total_prefix_hit_rate == 0.0
+
+    # 2. Explicit opt-in synthetic reconstruction mode
+    events = detect_and_load_trace(
+        csv_path,
+        fmt="auto",
+        shared_system_blocks=32,
+        inherit_session_history=True,
+    )
+    assert len(events) == 3
+    # Turn 2 of c1 shares full Turn 1 prompt+output prefix (32 + 4 = 36 blocks)
+    assert events[1].block_ids[:36] == events[0].block_ids + events[0].output_block_ids
+    # c2 shares the 32-block system prompt prefix with c1
+    assert events[2].block_ids[:32] == events[0].block_ids[:32]
+    res = simulate_trace(events, policy="PhaseGuard-KV", verify_invariants=True, deep_invariants=True)
+    assert res.steps[1].l1_hit_blocks == 36
+    assert res.steps[2].l1_hit_blocks == 32
+
+
+def test_timeline_frame_radix_branches_and_eviction_deltas_match_state() -> None:
+    events = generate_regime_trace("speculative_branch_prune", seed=2027)[:120]
+    res = simulate_trace(events, policy="PhaseGuard-KV", verify_invariants=True, record_timeline=True)
+    assert len(res.timeline) == len(events)
+    assert any(len(f.radix_branches) > 0 for f in res.timeline)
+    assert any(f.running_p95_ms is not None and f.running_p95_ms > 0.0 for f in res.timeline)
+    assert any(f.shed_blocks > 0 for f in res.timeline)
+    # Every radix branch snapshot must have non-negative tier counts bounded by total blocks
+    for frame in res.timeline:
+        for br in frame.radix_branches:
+            assert br["l1"] >= 0 and br["l2"] >= 0 and br["l3"] >= 0
+            assert br["l1"] + br["l2"] + br["l3"] <= br["total"]
+            assert br["pinned"] <= br["l1"]
+
+
+# ---------------------------------------------------------------------------
+# 10. Round-3 Blind QA Closure Regression & Physical Rigor Tests (Seat 1A)
+# ---------------------------------------------------------------------------
+
+
+def test_prefetch_hint_l2_full_single_slot_no_deadlock() -> None:
+    """Seat 1A P0-01: L1=4 blocks, L2=1 block; target A is the sole L2 resident -> PREFETCH_HINT(A) must NOT deadlock."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=4 * BPB,
+        l2_dram_capacity_bytes=1 * BPB,
+        l3_ssd_capacity_bytes=4 * BPB,
+    )
+    evts = [
+        _llm_event("e1", 0.0, "sa", ["a0"]),
+        _llm_event("e2", 100.0, "sb", ["b0", "b1", "b2", "b3"]),  # evicts a0 from L1 -> L2 (fills L2=1/1)
+        TraceEvent(
+            event_id="e3",
+            timestamp_ms=200.0,
+            event_type="PREFETCH_HINT",
+            regime="unit_test",
+            session_id="sa",
+            block_ids=["a0"],
+            lead_time_ms=25.0,
+        ),
+        _llm_event("e4", 225.0, "sa", ["a0"]),
+    ]
+    res = simulate_trace(evts, policy="PhaseGuard-KV", config=cfg, verify_invariants=True, deep_invariants=True)
+    assert res.invariants_verified is True
+    assert res.prefetch_bytes == 1 * BPB
+    assert res.steps[-1].l1_hit_blocks == 1
+    assert res.steps[-1].l2_hit_blocks == 0
+
+
+def test_unified_ready_ms_inflight_l3_promotion_and_cold_prefill() -> None:
+    """Seat 1A P1-01: Concurrent overlapping requests hitting in-flight L3->L1 demand promotion
+    and in-flight cold prefill MUST wait the exact remaining readiness window (< 1e-9 tolerance)."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=64 * BPB,
+        l2_dram_capacity_bytes=0,
+        l3_ssd_capacity_bytes=128 * BPB,
+    )
+    # Part A: In-flight cold prefill readiness
+    # 32 blocks = 512 tokens -> prefill_ms = (512 / 12000) * 1000 = 42.666666... ms
+    prefix_a = [f"p_{i}" for i in range(32)]
+    evts_prefill = [
+        _llm_event("p1", 100.0, "s1", prefix_a),
+        _llm_event("p2", 110.0, "s2", prefix_a),  # arrives 10ms after s1 while prefill ends at 142.666667ms
+    ]
+    res_p = simulate_trace(evts_prefill, policy="RadixLRU", config=cfg, verify_invariants=True)
+    expected_pf_done = 100.0 + (512 / 12_000.0) * 1000.0
+    expected_wait_p = expected_pf_done - 110.0
+    expected_ttft_p2 = cfg.base_decode_step_ms + expected_wait_p  # 0 uncached tokens for s2
+    assert abs(res_p.steps[1].ttft_ms - expected_ttft_p2) < 1e-9
+
+    # Part B: In-flight 2-hop L3->DRAM->HBM demand promotion readiness
+    # Flush prefix_a to L3 at t=500ms, then s3 promotes prefix_a L3->L1 at t=1000ms, s4 hits at t=1005ms
+    flusher = [f"fl_{i}" for i in range(64)]
+    evts_l3 = [
+        _llm_event("l1", 0.0, "s1", prefix_a),
+        _llm_event("l2", 500.0, "flush", flusher),  # evicts prefix_a -> L3 (finishes well before t=1000ms)
+        _llm_event("l3", 1000.0, "s3", prefix_a),   # 2-hop: NVMe (24.169621ms) + PCIe H2D (4.544304ms)
+        _llm_event("l4", 1005.0, "s4", prefix_a),   # arrives 5ms later while 2-hop L3->L1 still in flight!
+    ]
+    res_l3 = simulate_trace(evts_l3, policy="RadixLRU", config=cfg, verify_invariants=True)
+    nvme_xfer_ms = cfg.l3_access_overhead_ms + (32 * BPB / cfg.l3_nvme_bw_bytes_per_s) * 1000.0
+    h2d_xfer_ms = cfg.l2_access_overhead_ms + (32 * BPB / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
+    l3_done_ms = 1000.0 + nvme_xfer_ms + h2d_xfer_ms
+    expected_l3_wait_s4 = l3_done_ms - 1005.0
+    assert abs(res_l3.steps[3].l3_stall_ms - expected_l3_wait_s4) < 1e-9
+    assert abs(res_l3.steps[3].ttft_ms - (cfg.base_decode_step_ms + expected_l3_wait_s4)) < 1e-9
+
+
+def test_writeback_bus_contention_nvme_serialization_and_pcie_full_duplex() -> None:
+    """Seat 1A P1-02: Verify (1) shared NVMe writeback-vs-read serialization + 2-hop H2D reload,
+    (2) full-duplex PCIe H2D/D2H parallelism, and (3) immediate L1->L2 write-then-read readiness dependency."""
+    # (1) Shared NVMe writeback-vs-read contention (L2=0, L1=16, L3=64)
+    cfg_nvme = HardwareConfig(
+        l1_hbm_capacity_bytes=16 * BPB,
+        l2_dram_capacity_bytes=0,
+        l3_ssd_capacity_bytes=64 * BPB,
+    )
+    grp_a = [f"a_{i}" for i in range(8)]
+    grp_b = [f"b_{i}" for i in range(8)]
+    grp_c = [f"c_{i}" for i in range(8)]
+    # At t=0: a -> L1; t=100: b -> L1 (L1 full 16/16); t=200: c -> L1 (evicts a -> L3 on NVMe starting at 200ms)
+    # Writeback of 8 blocks L1->L3 takes 1.80 + (8*4MiB/6e9)*1000 = 7.392405333ms -> done 207.392405333ms.
+    # At t=202: d reads a from L3 -> MUST serialize Hop 1 behind nvme_bus_free_ms = 207.392405333ms, then Hop 2 on PCIe H2D!
+    evts_nvme = [
+        _llm_event("n1", 0.0, "sa", grp_a),
+        _llm_event("n2", 100.0, "sb", grp_b),
+        _llm_event("n3", 200.0, "sc", grp_c),
+        _llm_event("n4", 202.0, "sd", grp_a),
+    ]
+    res_nvme = simulate_trace(evts_nvme, policy="FIFO", config=cfg_nvme, verify_invariants=True)
+    wb_8_ms = cfg_nvme.l3_access_overhead_ms + (8 * BPB / cfg_nvme.l3_nvme_bw_bytes_per_s) * 1000.0
+    h2d_8_ms_nvme = cfg_nvme.l2_access_overhead_ms + (8 * BPB / cfg_nvme.l2_pcie_bw_bytes_per_s) * 1000.0
+    wb_done = 200.0 + wb_8_ms
+    # Reading grp_a at t=202 waits for wb_done, spends wb_8_ms on NVMe Hop 1, then h2d_8_ms_nvme on PCIe H2D Hop 2!
+    expected_l3_stall = (wb_done + wb_8_ms + h2d_8_ms_nvme) - 202.0
+    assert abs(res_nvme.steps[3].l3_stall_ms - expected_l3_stall) < 1e-9
+
+    # (2) Full-duplex PCIe H2D vs D2H parallelism + (3) immediate write-then-read readiness dependency
+    cfg_pcie = HardwareConfig(
+        l1_hbm_capacity_bytes=16 * BPB,
+        l2_dram_capacity_bytes=32 * BPB,
+        l3_ssd_capacity_bytes=64 * BPB,
+    )
+    grp_d = [f"d_{i}" for i in range(8)]
+    # t=0: a -> L1; t=100: b -> L1 (L1 full); t=200: c -> L1 (evicts a -> L2 via D2H, done ~201.4ms)
+    # t=500: d -> L1 (evicts b -> L2 via D2H starting at 500ms, taking 1.398576ms -> done 501.398576ms)
+    # t=500.2: read a from L2 (H2D) -> a is ALREADY ready in L2 since 201.4ms, so H2D starts IMMEDIATELY at 500.2ms (full-duplex parallel with D2H!)
+    evts_duplex = [
+        _llm_event("d1", 0.0, "sa", grp_a),
+        _llm_event("d2", 100.0, "sb", grp_b),
+        _llm_event("d3", 200.0, "sc", grp_c),
+        _llm_event("d4", 500.0, "sd", grp_d),
+        _llm_event("d5", 500.2, "se", grp_a),
+    ]
+    res_dup = simulate_trace(evts_duplex, policy="FIFO", config=cfg_pcie, verify_invariants=True)
+    h2d_8_ms = cfg_pcie.l2_access_overhead_ms + (8 * BPB / cfg_pcie.l2_pcie_bw_bytes_per_s) * 1000.0
+    assert abs(res_dup.steps[4].l2_stall_ms - h2d_8_ms) < 1e-9
+
+    # (3) Immediate write-then-read on the SAME evicted block grp_b at t=500.2ms -> MUST wait for grp_b's D2H completion!
+    # (4) S1A-P1-A: Consecutive H2D read w6 at t=500.4ms (reading already-ready grp_a) MUST serialize behind w5's H2D completion!
+    evts_wtr = [
+        _llm_event("w1", 0.0, "sa", grp_a),
+        _llm_event("w2", 100.0, "sb", grp_b),
+        _llm_event("w3", 200.0, "sc", grp_c),
+        _llm_event("w4", 500.0, "sd", grp_d),   # evicts grp_b L1->L2 via D2H (done at 500.0 + h2d_8_ms)
+        _llm_event("w5", 500.2, "se", grp_b),   # reads grp_b immediately -> waits for D2H ready_ms, finishes at d2h_done + h2d_8_ms
+        _llm_event("w6", 500.4, "sf", grp_a),   # consecutive H2D read of grp_a -> MUST wait for w5's H2D completion (zero bus overlap!)
+    ]
+    res_wtr = simulate_trace(evts_wtr, policy="FIFO", config=cfg_pcie, verify_invariants=True)
+    d2h_done = 500.0 + h2d_8_ms
+    w5_h2d_done = d2h_done + h2d_8_ms
+    expected_w5_stall = w5_h2d_done - 500.2
+    expected_w6_stall = (w5_h2d_done + h2d_8_ms) - 500.4
+    assert abs(res_wtr.steps[4].l2_stall_ms - expected_w5_stall) < 1e-9
+    assert abs(res_wtr.steps[5].l2_stall_ms - expected_w6_stall) < 1e-9
+
+
+def test_incremental_decode_output_kv_readiness_closed_form() -> None:
+    """Seat 1A P1-B: Generated output KV block k (0-indexed) MUST become ready at incremental
+    decode time now + ttft + (cum_tokens_k - 1) * base_decode_step_ms, NOT all at now + ttft."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=128 * BPB,
+        l2_dram_capacity_bytes=0,
+        l3_ssd_capacity_bytes=0,
+    )
+    prompt_blks = [f"pr_{i}" for i in range(4)]   # 64 prompt tokens -> prefill = 64/12000*1000 = 5.333333... ms
+    out_blks = [f"out_{i}" for i in range(32)]    # 512 output tokens across 32 blocks (16 tokens each)
+
+    e1 = TraceEvent(
+        event_id="dec1",
+        timestamp_ms=100.0,
+        event_type="LLM_STEP",
+        regime="unit_test",
+        session_id="s1",
+        prompt_tokens=64,
+        output_tokens=512,
+        block_ids=prompt_blks,
+        output_block_ids=out_blks,
+    )
+    # Concurrent reader 1 arrives at t=200ms reading prompt + first 4 output blocks (64 output tokens -> block index 3)
+    e2_partial = _llm_event("dec2_part", 200.0, "s2", prompt_blks + out_blks[:4])
+    # Concurrent reader 2 arrives at t=250ms reading prompt + ALL 32 output blocks (512 output tokens -> block index 31)
+    e3_full = _llm_event("dec3_full", 250.0, "s3", prompt_blks + out_blks)
+
+    res = simulate_trace([e1, e2_partial, e3_full], policy="RadixLRU", config=cfg, verify_invariants=True)
+    e1_prefill_ms = (64 / cfg.prefill_tokens_per_s) * 1000.0
+    e1_ttft_ms = cfg.base_decode_step_ms + e1_prefill_ms
+    e1_first_tok_ms = 100.0 + e1_ttft_ms
+
+    # Block 3 (cum_tokens=64) ready at e1_first_tok_ms + (64 - 1) * 12.0 ms
+    blk3_ready_ms = e1_first_tok_ms + 63 * cfg.base_decode_step_ms
+    expected_e2_ttft = cfg.base_decode_step_ms + (blk3_ready_ms - 200.0)
+    assert abs(res.steps[1].ttft_ms - expected_e2_ttft) < 1e-9
+
+    # Block 31 (cum_tokens=512) ready at e1_first_tok_ms + (512 - 1) * 12.0 ms
+    blk31_ready_ms = e1_first_tok_ms + 511 * cfg.base_decode_step_ms
+    expected_e3_ttft = cfg.base_decode_step_ms + (blk31_ready_ms - 250.0)
+    assert abs(res.steps[2].ttft_ms - expected_e3_ttft) < 1e-9
+    # Explicitly prove full 512-token output wait is vastly larger than first-token TTFT!
+    assert res.steps[2].ttft_ms > e1_ttft_ms + 5000.0
+
+
+def test_mooncake_missing_and_partial_hash_ids_zero_fake_sharing(tmp_path: Path) -> None:
+    """Seat 1A P1-03: Empty or partial hash_ids MUST produce request-unique tail blocks (zero fake sharing)."""
+    from radixpulse.adapters import load_mooncake_jsonl_with_metadata
+
+    mc_empty = tmp_path / "mc_empty_hash.jsonl"
+    mc_empty.write_text(
+        json.dumps({"timestamp": 0, "input_length": 512, "output_length": 32, "hash_ids": []}) + "\n"
+        + json.dumps({"timestamp": 100, "input_length": 512, "output_length": 32, "hash_ids": []}) + "\n",
+        encoding="utf-8",
+    )
+    evts_empty, meta_empty = load_mooncake_jsonl_with_metadata(mc_empty)
+    res_empty = simulate_trace(evts_empty, policy="RadixLRU", verify_invariants=True)
+    assert res_empty.total_prefix_hit_rate == 0.0
+    assert meta_empty.raw_input_tokens == 1024
+    assert meta_empty.truncated_requests == 0
+
+    mc_partial = tmp_path / "mc_partial_hash.jsonl"
+    mc_partial.write_text(
+        json.dumps({"timestamp": 0, "input_length": 1024, "output_length": 32, "hash_ids": [777]}) + "\n"
+        + json.dumps({"timestamp": 100, "input_length": 1024, "output_length": 32, "hash_ids": [777]}) + "\n",
+        encoding="utf-8",
+    )
+    evts_part, _ = load_mooncake_jsonl_with_metadata(mc_partial, chunk_tokens=512)
+    res_part = simulate_trace(evts_part, policy="RadixLRU", verify_invariants=True)
+    # Only the 1 shared 512-tok chunk (32 blocks) may hit; the 32 unknown tail blocks MUST miss!
+    assert res_part.steps[1].l1_hit_blocks == 32
+    assert res_part.steps[1].recompute_blocks == 32
+
+
+def test_burstgpt_session_id_column_and_truncation_metadata(tmp_path: Path) -> None:
+    """Seat 1A P1-04 & P2-02: Parse 'Session ID' column and record honest truncation telemetry."""
+    from radixpulse.adapters import load_burstgpt_csv_with_metadata
+
+    csv_path = tmp_path / "burstgpt_sid.csv"
+    csv_path.write_text(
+        "Timestamp,Model,Request tokens,Response tokens,Session ID\n"
+        "0.0,Qwen,12000,128,sess_alpha\n"
+        "1.0,Qwen,512,64,sess_alpha\n",
+        encoding="utf-8",
+    )
+    evts, meta = load_burstgpt_csv_with_metadata(csv_path)
+    assert evts[0].session_id == "conv_sess_alpha"
+    assert evts[1].session_id == "conv_sess_alpha"
+    assert meta.raw_input_tokens == 12512
+    assert meta.truncated_requests == 1
+    assert meta.truncated_blocks > 0
+    assert meta.synthetic_sharing_mode is False
+
+
+def test_timeline_radix_branches_report_active_pinned_blocks() -> None:
+    """Seat 1A P2-01: Timeline radix_branches MUST accurately report active TOOL_WAIT pinned blocks."""
+    events = generate_regime_trace("multi_turn_tool_loop", seed=2027)[:180]
+    res_pg = simulate_trace(events, policy="PhaseGuard-KV", verify_invariants=True, record_timeline=True)
+    res_rl = simulate_trace(events, policy="RadixLRU", verify_invariants=True, record_timeline=True)
+    max_pinned_pg = max((br["pinned"] for f in res_pg.timeline for br in f.radix_branches), default=0)
+    max_pinned_rl = max((br["pinned"] for f in res_rl.timeline for br in f.radix_branches), default=0)
+    assert max_pinned_pg > 0, "PhaseGuard-KV timeline failed to emit active pinned branch blocks"
+    assert max_pinned_rl == 0
+
+
+def test_unified_inflight_dma_guard_prefers_ready_over_inflight_trunk() -> None:
+    """Seat 1A P2-03a: Eviction prefers ready blocks over in-flight blocks across Band 2/3/fallback."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=6 * BPB,
+        l2_dram_capacity_bytes=16 * BPB,
+        l3_ssd_capacity_bytes=16 * BPB,
+    )
+    evts = [
+        _llm_event("g1", 0.0, "s_ready", ["r0", "r1", "r2"]),
+        TraceEvent(
+            event_id="g2",
+            timestamp_ms=10.0,
+            event_type="SUBAGENT_FANOUT",
+            regime="unit_test",
+            session_id="s_ready",
+            block_ids=["r0", "r1", "r2"],
+            fanout_width=2,
+        ),
+        # s_inflight starts cold prefill at t=100ms -> ready at ~104ms; fanout trunk heated
+        _llm_event("g3", 100.0, "s_inflight", ["i0", "i1", "i2"]),
+        TraceEvent(
+            event_id="g4",
+            timestamp_ms=100.5,
+            event_type="SUBAGENT_FANOUT",
+            regime="unit_test",
+            session_id="s_inflight",
+            block_ids=["i0", "i1", "i2"],
+            fanout_width=2,
+        ),
+        # At t=101.0ms (while s_inflight is still in-flight!), insert 1 new block -> MUST evict ready leaf r2, NOT in-flight i2!
+        _llm_event("g5", 101.0, "s_new", ["n0"]),
+    ]
+    sim = KVCacheSimulator(config=cfg, policy="PhaseGuard-KV")
+    sim.run(evts, verify_invariants=True, deep_invariants=True)
+    i2_key = compute_prefix_keys(["i0", "i1", "i2"])[-1]
+    r2_key = compute_prefix_keys(["r0", "r1", "r2"])[-1]
+    assert sim.blocks[i2_key].tier == "L1", "In-flight block i2 was evicted ahead of ready block r2"
+    assert sim.blocks[r2_key].tier == "L2"
+
+
+def test_all_victims_inflight_fallback_preserves_conservation_and_bus_order() -> None:
+    """Seat 1A P2-B: When ALL eligible L1 victims (including pins) are in-flight (ready_ms > now_ms),
+    allow_inflight fallback MUST evict cleanly without crashing, preserving conservation & strict D2H ordering."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=4 * BPB,
+        l2_dram_capacity_bytes=16 * BPB,
+        l3_ssd_capacity_bytes=16 * BPB,
+    )
+    # Two 2-block sessions start at t=0.0ms and t=0.1ms (prefill_ms = 32/12000*1000 = 2.6667ms -> ready ~2.7ms).
+    # Both get TOOL_CALL_EMIT pinned at t=0.2ms (fills 50% pin cap = 2 blocks) and all 4 L1 blocks are in-flight!
+    # At t=0.5ms a 4-block request arrives requiring eviction of ALL 4 in-flight blocks (both pinned and unpinned!).
+    evts = [
+        _llm_event("if1", 0.0, "s1", ["p0", "p1"]),
+        _llm_event("if2", 0.1, "s2", ["q0", "q1"]),
+        TraceEvent(
+            event_id="if_pin",
+            timestamp_ms=0.2,
+            event_type="TOOL_CALL_EMIT",
+            regime="unit_test",
+            session_id="s1",
+            block_ids=["p0", "p1"],
+            expected_tool_wait_ms=1000.0,
+        ),
+        _llm_event("if3", 0.5, "s3", ["n0", "n1", "n2", "n3"]),
+    ]
+    sim = KVCacheSimulator(config=cfg, policy="PhaseGuard-KV")
+    res = sim.run(evts, verify_invariants=True, deep_invariants=True)
+    assert res.invariants_verified is True
+    assert len(sim.tiers["L1"]) == 4
+    assert len(sim.tiers["L2"]) == 4
+    # Every evicted L2 block must have ready_ms <= sim.pcie_d2h_free_ms and strictly >= its prior prefill ready_ms
+    min_prefill_done = 0.0 + (32 / cfg.prefill_tokens_per_s) * 1000.0
+    for k in sim.tiers["L2"]:
+        assert sim.blocks[k].ready_ms > min_prefill_done
+        assert sim.blocks[k].ready_ms <= sim.pcie_d2h_free_ms + 1e-12
+
+
+def test_causal_zero_time_travel_multi_cutpoint_full_state_digest() -> None:
+    """Seat 1A P2-A: Run BOTH full un-truncated traces (orig vs future-mutated) using step_observer
+    to capture full internal state digests right at each cutpoint (25%, 50%, 75%) WITHOUT pre-truncation."""
+    full_events = generate_regime_trace("mixed_production_diurnal", seed=2027)
+    n = len(full_events)
+
+    def _capture_full_state_digest(
+        sim: KVCacheSimulator, now_ms: float, ttfts_so_far: list[float]
+    ) -> dict[str, object]:
+        pol = sim.policy
+        return {
+            "tiers": {t: sorted(sim.tiers[t]) for t in ("L1", "L2", "L3")},
+            "blocks_meta": {
+                k: (
+                    sim.blocks[k].tier,
+                    round(sim.blocks[k].ready_ms, 9),
+                    sim.blocks[k].ready_source,
+                    sim.blocks[k].ref_count,
+                    sim.blocks[k].resident_in_l3,
+                )
+                for k in sorted(sim.blocks)
+                if sim.blocks[k].tier is not None
+            },
+            "pinned_l1": sorted(pol.pinned_l1_keys(now_ms)),
+            "policy_queues": {
+                t: (
+                    sorted(pol._s_set[t]),  # type: ignore[attr-defined]
+                    sorted(pol._m_set[t]),  # type: ignore[attr-defined]
+                    list(pol._ghost[t].keys()),  # type: ignore[attr-defined]
+                )
+                for t in ("L1", "L2", "L3")
+            },
+            "bus_clocks": (
+                round(sim.pcie_h2d_free_ms, 9),
+                round(sim.pcie_d2h_free_ms, 9),
+                round(sim.nvme_bus_free_ms, 9),
+                sim._pcie_h2d_bus.active_intervals(now_ms),
+                sim._pcie_d2h_bus.active_intervals(now_ms),
+                sim._nvme_bus.active_intervals(now_ms),
+            ),
+            "byte_counters": (
+                sim.l2_read_bytes,
+                sim.l2_write_bytes,
+                sim.l3_read_bytes,
+                sim.l3_write_bytes,
+                sim.l3_clean_relink_bytes,
+                sim.shed_bytes,
+                sim.prefetch_bytes,
+                sim.wasted_prefetch_bytes,
+            ),
+            "ttfts_so_far": list(ttfts_so_far),
+        }
+
+    for frac in (0.25, 0.50, 0.75):
+        cut_idx = int(n * frac)
+        cut_ts = full_events[cut_idx].timestamp_ms
+        # Include all events up to last event with timestamp <= cut_ts so boundary ties stay aligned
+        last_pre_idx = max(i for i, e in enumerate(full_events) if e.timestamp_ms <= cut_ts)
+        mutated: list[TraceEvent] = list(full_events[: last_pre_idx + 1])
+        for j in range(15):
+            mutated.append(
+                _llm_event(
+                    f"adv_{int(frac*100)}_{j}",
+                    cut_ts + 50.0 + j * 10.0,
+                    f"adv_s_{j}",
+                    [f"adv_blk_{j}_{k}" for k in range(40)],
+                )
+            )
+
+        orig_digest: dict[str, object] = {}
+        mut_digest: dict[str, object] = {}
+        orig_ttfts: list[float] = []
+        mut_ttfts: list[float] = []
+
+        def _obs_orig(idx: int, evt: TraceEvent, sim: KVCacheSimulator, step) -> None:
+            if step is not None:
+                orig_ttfts.append(step.ttft_ms)
+            if idx == last_pre_idx:
+                orig_digest.update(_capture_full_state_digest(sim, evt.timestamp_ms, orig_ttfts))
+
+        def _obs_mut(idx: int, evt: TraceEvent, sim: KVCacheSimulator, step) -> None:
+            if step is not None:
+                mut_ttfts.append(step.ttft_ms)
+            if idx == last_pre_idx:
+                mut_digest.update(_capture_full_state_digest(sim, evt.timestamp_ms, mut_ttfts))
+
+        # Run FULL un-truncated traces!
+        sim_orig = KVCacheSimulator(policy="PhaseGuard-KV")
+        sim_mut = KVCacheSimulator(policy="PhaseGuard-KV")
+        res_orig = sim_orig.run(full_events, verify_invariants=True, step_observer=_obs_orig)
+        res_mut = sim_mut.run(mutated, verify_invariants=True, step_observer=_obs_mut)
+
+        assert orig_digest, f"Observer did not fire at cutpoint {frac}"
+        assert orig_digest == mut_digest, f"Full internal state diverged at cutpoint {frac}!"
+        # Confirm post-cutpoint futures actually diverged
+        assert res_orig.num_events != res_mut.num_events or res_orig.ttft_mean_ms != res_mut.ttft_mean_ms
+
+
+# ---------------------------------------------------------------------------
+# 11. Physical Kernel Hardening Tests (P0-1 resident_in_l3, P0-2 2-Hop L3, P0-3 Imperfect Signals)
+# ---------------------------------------------------------------------------
+
+
+def test_p0_1_immutable_clean_l3_block_zero_write_amplification() -> None:
+    """P0-1: An immutable KV block already persisted in L3 MUST incur 0 l3_write_bytes and
+    0 NVMe writeback bus queuing when reloaded from L3 and subsequently re-evicted L2 -> L3."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=4 * BPB,
+        l2_dram_capacity_bytes=4 * BPB,
+        l3_ssd_capacity_bytes=64 * BPB,
+    )
+    a_blks = ["a0", "a1", "a2", "a3"]
+    b_blks = ["b0", "b1", "b2", "b3"]
+    c_blks = ["c0", "c1", "c2", "c3"]
+    d_blks = ["d0", "d1", "d2", "d3"]
+    e_blks = ["e0", "e1", "e2", "e3"]
+
+    # Phase 1: push a -> L3 (1st write = 4 blocks) and b -> L2, c -> L1
+    # Phase 2: reload a from L3 -> L1 (evicts c->L2, b->L3 [fresh 4 blocks -> total l3_write = 8 blocks])
+    # Phase 3: load d -> L1 (evicts a->L2, c->L3 [fresh 4 blocks -> total l3_write = 12 blocks])
+    # Phase 4: load e -> L1 (evicts d->L2, and CLEAN a L2->L3! MUST skip l3_write_bytes & NVMe bus!)
+    evts = [
+        _llm_event("e1", 0.0, "sa", a_blks),
+        _llm_event("e2", 50.0, "sb", b_blks),
+        _llm_event("e3", 100.0, "sc", c_blks),  # a -> L3 (4 fresh)
+        _llm_event("e4", 200.0, "sa", a_blks),  # reload a from L3; b -> L3 (4 fresh)
+        _llm_event("e5", 300.0, "sd", d_blks),  # a -> L2, c -> L3 (4 fresh)
+        _llm_event("e6", 400.0, "se", e_blks),  # d -> L2, a -> L3 (CLEAN! 0 NVMe write, 0 NVMe bus advance!)
+    ]
+    nvme_before_e6: list[float] = []
+    nvme_after_e6: list[float] = []
+    l3w_before_e6: list[int] = []
+    l3w_after_e6: list[int] = []
+
+    def _obs(idx: int, _evt: TraceEvent, sim: KVCacheSimulator, _step) -> None:
+        if idx == 4:
+            nvme_before_e6.append(sim.nvme_bus_free_ms)
+            l3w_before_e6.append(sim.l3_write_bytes)
+        elif idx == 5:
+            nvme_after_e6.append(sim.nvme_bus_free_ms)
+            l3w_after_e6.append(sim.l3_write_bytes)
+
+    sim = KVCacheSimulator(config=cfg, policy="RadixLRU")
+    res = sim.run(evts, verify_invariants=True, deep_invariants=True, step_observer=_obs)
+
+    assert l3w_before_e6 == [12 * BPB]
+    assert l3w_after_e6 == [12 * BPB], "Clean immutable L3 block incremented l3_write_bytes!"
+    assert nvme_after_e6 == nvme_before_e6, "Clean immutable L3 block queued on NVMe bus!"
+    assert res.l3_write_bytes == 12 * BPB
+    assert res.l3_clean_relink_bytes == 4 * BPB
+    for k in compute_prefix_keys(a_blks):
+        assert sim.blocks[k].tier == "L3"
+        assert sim.blocks[k].resident_in_l3 is True
+
+
+def test_p0_1_tiny_l3_eviction_clears_resident_in_l3_and_forces_real_rewrite() -> None:
+    """P0-1 physical bound: When a small L3 SSD is completely overwritten by newer blocks,
+    reclaimed shadow entries lose resident_in_l3=True and MUST pay real NVMe writeback if re-evicted."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=4 * BPB,
+        l2_dram_capacity_bytes=4 * BPB,
+        l3_ssd_capacity_bytes=4 * BPB,  # tiny 4-block L3!
+    )
+    a_blks = ["a0", "a1", "a2", "a3"]
+    b_blks = ["b0", "b1", "b2", "b3"]
+    c_blks = ["c0", "c1", "c2", "c3"]
+    d_blks = ["d0", "d1", "d2", "d3"]
+    e_blks = ["e0", "e1", "e2", "e3"]
+
+    evts = [
+        _llm_event("t1", 0.0, "sa", a_blks),
+        _llm_event("t2", 50.0, "sb", b_blks),
+        _llm_event("t3", 100.0, "sc", c_blks),  # a -> L3 (fills 4/4 L3)
+        _llm_event("t4", 200.0, "sa", a_blks),  # reload a -> L1; b -> L3 (overwrites a's 4 physical SSD slots!)
+        _llm_event("t5", 300.0, "sd", d_blks),  # a -> L2; c -> L3 (evicts b from L3)
+        _llm_event("t6", 400.0, "se", e_blks),  # d -> L2; a -> L3 (a was overwritten on tiny SSD -> MUST write 4 blocks!)
+    ]
+    sim = KVCacheSimulator(config=cfg, policy="RadixLRU")
+    res = sim.run(evts, verify_invariants=True, deep_invariants=True)
+    assert res.l3_write_bytes == 16 * BPB  # a (4) + b (4) + c (4) + a again (4)
+    assert res.l3_clean_relink_bytes == 0
+
+
+def test_p0_1_branch_pruned_clears_resident_in_l3() -> None:
+    """Shedding a pruned dead branch clears its L3 persistence marker cleanly."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=4 * BPB,
+        l2_dram_capacity_bytes=4 * BPB,
+        l3_ssd_capacity_bytes=32 * BPB,
+    )
+    trunk = ["tr0", "tr1"]
+    b1_priv = ["b1_0", "b1_1"]
+    evts = [
+        _llm_event("p1", 0.0, "tot", trunk + b1_priv, branch_id="b1"),
+        _llm_event("p2", 50.0, "f1", ["x0", "x1", "x2", "x3"]),  # b1 -> L2
+        _llm_event("p3", 100.0, "f2", ["y0", "y1", "y2", "y3"]),  # b1 -> L3 (resident_in_l3=True)
+        TraceEvent(
+            event_id="p4",
+            timestamp_ms=150.0,
+            event_type="BRANCH_PRUNED",
+            regime="unit_test",
+            session_id="tot",
+            branch_id="b1",
+            block_ids=trunk + b1_priv,
+        ),
+    ]
+    sim = KVCacheSimulator(config=cfg, policy="PhaseGuard-KV")
+    res = sim.run(evts, verify_invariants=True, deep_invariants=True)
+    assert res.shed_bytes == 4 * BPB
+    for k in compute_prefix_keys(trunk + b1_priv):
+        assert sim.blocks[k].tier is None
+        assert sim.blocks[k].resident_in_l3 is False
+
+
+def test_p0_2_two_hop_l3_read_serial_timing_and_hop2_ready_barrier() -> None:
+    """P0-2: Verify 2-hop L3 read (Hop 1 NVMe -> DRAM + Hop 2 DRAM -> PCIe H2D -> HBM):
+    (1) Exact closed-form 2-hop latency, (2) concurrent reader arriving during Hop 2 waits until Hop 2 ends,
+    (3) PCIe H2D contention when a concurrent L2 transfer overlaps Hop 2's arrival."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=64 * BPB,
+        l2_dram_capacity_bytes=64 * BPB,
+        l3_ssd_capacity_bytes=256 * BPB,
+    )
+    grp_a = [f"a_{i}" for i in range(32)]  # 32 blocks: Hop 1 = 24.169621ms, Hop 2 = 4.544304ms
+    grp_b = [f"b_{i}" for i in range(64)]  # 64 blocks -> L2
+    grp_c = [f"c_{i}" for i in range(64)]  # 64 blocks -> L1 (pushes a -> L3, b -> L2)
+
+    nvme_32 = cfg.l3_access_overhead_ms + (32 * BPB / cfg.l3_nvme_bw_bytes_per_s) * 1000.0
+    h2d_32 = cfg.l2_access_overhead_ms + (32 * BPB / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
+    # s3 reads grp_a from L3 at t=1000ms -> Hop 1 ends at 1000 + nvme_32 (~1024.17ms), Hop 2 ends at ~1028.71ms.
+    # s4 arrives at t=1025ms (STRICTLY AFTER Hop 1 NVMe finished, WHILE Hop 2 PCIe H2D is still in flight!).
+    evts = [
+        _llm_event("h1", 0.0, "sa", grp_a),
+        _llm_event("h2", 200.0, "sb", grp_b),
+        _llm_event("h3", 500.0, "sc", grp_c),
+        _llm_event("h4", 1000.0, "s3", grp_a),
+        _llm_event("h5", 1025.0, "s4", grp_a),
+    ]
+    res = simulate_trace(evts, policy="FIFO", config=cfg, verify_invariants=True, deep_invariants=True)
+    assert abs(res.steps[3].l3_stall_ms - (nvme_32 + h2d_32)) < 1e-9
+    expected_s4_wait = (1000.0 + nvme_32 + h2d_32) - 1025.0
+    assert expected_s4_wait > 0.0
+    assert abs(res.steps[4].l3_stall_ms - expected_s4_wait) < 1e-9
+    assert abs(res.steps[4].ttft_ms - (cfg.base_decode_step_ms + expected_s4_wait)) < 1e-9
+
+
+def test_p0_2_interval_bus_no_phantom_hol_blocking_and_strict_hop2_contention() -> None:
+    """P0-2 interval bus check: An L2 read arriving while an earlier L3 read is still waiting on NVMe
+    MUST run immediately during the idle PCIe H2D gap (zero phantom HOL stall), while a transfer
+    that would overlap the actual Hop-2 window MUST serialize cleanly."""
+    cfg = HardwareConfig(
+        l1_hbm_capacity_bytes=64 * BPB,
+        l2_dram_capacity_bytes=96 * BPB,
+        l3_ssd_capacity_bytes=256 * BPB,
+    )
+    grp_a = [f"a_{i}" for i in range(32)]      # ends up in L3 (Hop 1 ~24.17ms, Hop 2 ~4.54ms)
+    grp_f0 = [f"f0_{i}" for i in range(32)]
+    grp_f1 = [f"f1_{i}" for i in range(64)]
+    grp_b = [f"b_{i}" for i in range(16)]      # stays in L2
+    grp_c = [f"c_{i}" for i in range(16)]      # stays in L2
+    grp_f2 = [f"f2_{i}" for i in range(32)]
+    grp_f3 = [f"f3_{i}" for i in range(64)]
+
+    evts = [
+        _llm_event("i1", 0.0, "sa", grp_a),
+        _llm_event("i2", 50.0, "sf0", grp_f0),      # L1: a(32)+f0(32)
+        _llm_event("i3", 100.0, "sf1", grp_f1),     # L1: f1(64), L2: a(32)+f0(32)
+        _llm_event("i4", 200.0, "sb", grp_b),       # L1: f1[16:](48)+b(16), L2: a(32)+f0(32)+f1[:16](16)
+        _llm_event("i5", 250.0, "sc", grp_c),       # L1: f1[32:](32)+b(16)+c(16), L2: a(32)+f0(32)+f1[:32](32) [96/96]
+        _llm_event("i6", 300.0, "sf2", grp_f2),     # evicts f1[32:]->L2, pushing a(32)->L3! L1: b(16)+c(16)+f2(32)
+        _llm_event("i7", 400.0, "sf3", grp_f3),     # evicts b(16)+c(16)+f2(32)->L2, pushing f0(32)+f1[:32]->L3!
+        # Now L1=f3(64), L2=f1[32:](32)+b(16)+c(16)+f2(32) [96/96], L3=a(32)+f0(32)+f1[:32](32).
+        # t=1000: s_l3 hits a(32) in L3 -> Hop 1 [1000, 1024.17], Hop 2 reserves PCIe H2D [1024.17, 1028.71];
+        # promoting a(32) evicts f3[:32]->L2 and f1[32:]->L3, leaving b(16) and c(16) untouched in L2!
+        _llm_event("i8", 1000.0, "s_l3", grp_a),
+        # t=1002: s_l2 hits b(16) in L2 (2.45ms) -> fits cleanly in idle H2D gap [1002, 1004.45] BEFORE 1024.17!
+        _llm_event("i9", 1002.0, "s_l2", grp_b),
+        # t=1024: s_l2_col hits c(16) in L2 (2.45ms) -> [1024, 1026.45] overlaps Hop 2 [1024.17, 1028.71],
+        # so it MUST serialize cleanly behind Hop 2 -> finishes at 1028.71 + 2.45!
+        _llm_event("i10", 1024.0, "s_l2_col", grp_c),
+    ]
+    res = simulate_trace(evts, policy="FIFO", config=cfg, verify_invariants=True, deep_invariants=True)
+    nvme_32 = cfg.l3_access_overhead_ms + (32 * BPB / cfg.l3_nvme_bw_bytes_per_s) * 1000.0
+    h2d_32 = cfg.l2_access_overhead_ms + (32 * BPB / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
+    h2d_16 = cfg.l2_access_overhead_ms + (16 * BPB / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
+    hop2_end = 1000.0 + nvme_32 + h2d_32
+
+    assert res.steps[8].l2_hit_blocks == 16
+    assert abs(res.steps[8].l2_stall_ms - h2d_16) < 1e-9, (
+        f"Phantom HOL blocking detected: expected {h2d_16:.4f}ms, got {res.steps[8].l2_stall_ms:.4f}ms"
+    )
+    assert res.steps[9].l2_hit_blocks == 16
+    expected_col_stall = (hop2_end + h2d_16) - 1024.0
+    assert abs(res.steps[9].l2_stall_ms - expected_col_stall) < 1e-9
+
+
+def test_p0_3_signal_noise_config_rsi010_validation() -> None:
+    """P0-3: SignalNoiseConfig enforces finite non-negative domains and [0, 1] drop probabilities."""
+    assert SignalNoiseConfig().is_ideal is True
+    assert SignalNoiseConfig(tool_emit_delay_ms=150.0).is_ideal is False
+
+    for bad_delay in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            SignalNoiseConfig(tool_emit_delay_ms=bad_delay)
+        with pytest.raises(ValueError):
+            SignalNoiseConfig(prefetch_hint_delay_ms=bad_delay)
+
+    for bad_prob in (-0.01, 1.01, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            SignalNoiseConfig(branch_pruned_drop_prob=bad_prob)
+        with pytest.raises(ValueError):
+            SignalNoiseConfig(prefetch_hint_drop_prob=bad_prob)
+        with pytest.raises(ValueError):
+            SignalNoiseConfig(global_hook_drop_prob=bad_prob)
+
+    with pytest.raises(ValueError):
+        SignalNoiseConfig(seed=True)  # type: ignore[arg-type]
+
+
+def test_p0_3_apply_signal_imperfections_delays_drops_and_stale_filtering() -> None:
+    """P0-3: Deterministic delay, drop, and causal stale-RPC filtering preserve monotonic timestamps."""
+    evts = generate_regime_trace("mixed_production_diurnal", seed=2027)
+
+    # 1. TOOL_CALL_EMIT +150ms & +300ms delay preserves all LLM_STEPs and monotonicity
+    noise_t150 = SignalNoiseConfig(tool_emit_delay_ms=150.0, seed=2027)
+    d1, s1 = apply_signal_imperfections(evts, noise_t150)
+    d2, s2 = apply_signal_imperfections(evts, noise_t150)
+    assert [e.to_dict() for e in d1] == [e.to_dict() for e in d2]
+    assert s1 == s2
+    assert s1["tool_emit_delayed"] > 0
+    assert sum(1 for e in d1 if e.event_type == "LLM_STEP") == sum(1 for e in evts if e.event_type == "LLM_STEP")
+
+    # 2. PREFETCH_HINT +25ms delay drops stale hints with original lead_time_ms <= 25ms and reduces remaining lead_time_ms
+    noise_pf25 = SignalNoiseConfig(prefetch_hint_delay_ms=25.0, seed=2027)
+    dpf, spf = apply_signal_imperfections(evts, noise_pf25)
+    assert spf["prefetch_hint_dropped_stale"] > 0
+    assert spf["prefetch_hint_delayed"] > 0
+    assert spf["prefetch_hint_dropped_stale"] + spf["prefetch_hint_delayed"] == spf["prefetch_hint_total"]
+    for e in dpf:
+        if e.event_type == "PREFETCH_HINT":
+            assert e.lead_time_ms <= 20.0 + 1e-6  # original lead_time_ms in [22, 45] -> minus 25ms <= 20ms
+
+    # 3. BRANCH_PRUNED 20% drop removes a deterministic fraction of prune events
+    noise_bp20 = SignalNoiseConfig(branch_pruned_drop_prob=0.20, seed=2027)
+    dbp, sbp = apply_signal_imperfections(evts, noise_bp20)
+    assert 0 < sbp["branch_pruned_dropped"] < sbp["branch_pruned_total"]
+    assert sum(1 for e in dbp if e.event_type == "BRANCH_PRUNED") == (
+        sbp["branch_pruned_total"] - sbp["branch_pruned_dropped"]
+    )
+
+
+def test_p0_3_imperfect_signal_robustness_and_graceful_degradation() -> None:
+    """P0-3: PhaseGuard-KV preserves strict invariants under delayed/dropped signals,
+    retains strong P95 advantage under realistic 20% IPC loss, and degrades smoothly under 70% global drop."""
+    evts = generate_regime_trace("mixed_production_diurnal", seed=2027)
+    res_radix = simulate_trace(evts, policy="RadixLRU", verify_invariants=True)
+    res_ideal = simulate_trace(evts, policy="PhaseGuard-KV", verify_invariants=True)
+
+    res_bp20 = simulate_trace(
+        evts,
+        policy="PhaseGuard-KV",
+        signal_noise=SignalNoiseConfig(branch_pruned_drop_prob=0.20, seed=2027),
+        verify_invariants=True,
+    )
+    assert res_bp20.shed_bytes < res_ideal.shed_bytes  # 20% missed prunes visibly reduce shed_bytes
+
+    res_pf20 = simulate_trace(
+        evts,
+        policy="PhaseGuard-KV",
+        signal_noise=SignalNoiseConfig(prefetch_hint_drop_prob=0.20, seed=2027),
+        verify_invariants=True,
+    )
+    assert res_pf20.prefetch_bytes < res_ideal.prefetch_bytes  # 20% dropped hints visibly reduce prefetch_bytes
+
+    res_comb20 = simulate_trace(
+        evts,
+        policy="PhaseGuard-KV",
+        signal_noise=SignalNoiseConfig(
+            tool_emit_delay_ms=150.0,
+            prefetch_hint_delay_ms=25.0,
+            global_hook_drop_prob=0.20,
+            seed=2027,
+        ),
+        verify_invariants=True,
+    )
+    # Realistic 20% combined IPC degradation retains > 90% of P95 gain over RadixLRU
+    assert res_comb20.ttft_p95_ms < res_radix.ttft_p95_ms * 0.20
+
+    res_sev70 = simulate_trace(
+        evts,
+        policy="PhaseGuard-KV",
+        signal_noise=SignalNoiseConfig(tool_emit_delay_ms=300.0, global_hook_drop_prob=0.70, seed=2027),
+        verify_invariants=True,
+    )
+    # Severe 70% signal loss honestly degrades L3 reads & P95 relative to ideal while remaining faster than RadixLRU
+    assert res_sev70.l3_read_bytes > res_ideal.l3_read_bytes
+    assert res_sev70.ttft_p95_ms > res_ideal.ttft_p95_ms
+    assert res_sev70.ttft_p95_ms < res_radix.ttft_p95_ms
+
+
 
 
 

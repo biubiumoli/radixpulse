@@ -151,6 +151,10 @@ class CachePolicy(ABC):
     def get_pinned_l1_bytes(self, now_ms: float) -> int:
         return 0
 
+    def pinned_l1_keys(self, now_ms: float) -> frozenset[str]:
+        """Return currently active pinned L1 prefix keys (empty for non-pinning policies)."""
+        return frozenset()
+
 
 class FIFOPolicy(CachePolicy):
     """Flat per-tier First-In-First-Out eviction."""
@@ -180,9 +184,16 @@ class FIFOPolicy(CachePolicy):
 
     def select_victim(self, tier: str, now_ms: float) -> str:
         blocks = self.ctx.blocks
+        fallback: str | None = None
         for key in self._order[tier]:
-            if blocks[key].ref_count == 0:
-                return key
+            rec = blocks[key]
+            if rec.ref_count == 0:
+                if rec.ready_ms <= now_ms:
+                    return key
+                if fallback is None:
+                    fallback = key
+        if fallback is not None:
+            return fallback
         raise RuntimeError(f"FIFO: no evictable block in {tier}")
 
 
@@ -218,9 +229,16 @@ class LRUPolicy(CachePolicy):
 
     def select_victim(self, tier: str, now_ms: float) -> str:
         blocks = self.ctx.blocks
+        fallback: str | None = None
         for key in self._order[tier]:
-            if blocks[key].ref_count == 0:
-                return key
+            rec = blocks[key]
+            if rec.ref_count == 0:
+                if rec.ready_ms <= now_ms:
+                    return key
+                if fallback is None:
+                    fallback = key
+        if fallback is not None:
+            return fallback
         raise RuntimeError(f"LRU: no evictable block in {tier}")
 
 
@@ -296,15 +314,22 @@ class LFUPolicy(CachePolicy):
     def select_victim(self, tier: str, now_ms: float) -> str:
         blocks = self.ctx.blocks
         buckets = self._buckets[tier]
+        fallback: str | None = None
         for f in sorted(buckets.keys()):
             for key in buckets[f]:
-                if blocks[key].ref_count == 0:
-                    return key
+                rec = blocks[key]
+                if rec.ref_count == 0:
+                    if rec.ready_ms <= now_ms:
+                        return key
+                    if fallback is None:
+                        fallback = key
+        if fallback is not None:
+            return fallback
         raise RuntimeError(f"LFU: no evictable block in {tier}")
 
 
 class RadixLRUPolicy(CachePolicy):
-    """Leaf-first Radix Prefix Tree LRU eviction per tier (SGLang HiCache baseline)."""
+    """Leaf-first Radix Prefix Tree LRU eviction per tier (Leaf-Priority Radix Attention approx.)."""
 
     name = "RadixLRU"
     leaf_only = True
@@ -361,7 +386,8 @@ class RadixLRUPolicy(CachePolicy):
             cur_ts = recency.get(key)
             if cur_ts is None or cur_ts != ts or not ctx.is_tier_leaf(tier, key):
                 continue
-            if blocks[key].ref_count > 0:
+            rec = blocks[key]
+            if rec.ref_count > 0 or rec.ready_ms > now_ms:
                 skipped.append((ts, key))
                 continue
             victim = key
@@ -373,14 +399,15 @@ class RadixLRUPolicy(CachePolicy):
         if victim is not None:
             return victim
 
-        # Guaranteed fallback scan over tier leaves
-        best_ts: int | None = None
+        # Guaranteed fallback scan over tier leaves (ready first, then oldest in-flight)
+        best_rank: tuple[int, int] | None = None
         best_key: str | None = None
         for key in ctx.tiers[tier]:
             if ctx.is_tier_leaf(tier, key) and blocks[key].ref_count == 0:
-                k_ts = recency.get(key, 0)
-                if best_ts is None or k_ts < best_ts:
-                    best_ts = k_ts
+                inflight = 1 if blocks[key].ready_ms > now_ms else 0
+                rank = (inflight, recency.get(key, 0))
+                if best_rank is None or rank < best_rank:
+                    best_rank = rank
                     best_key = key
         if best_key is not None:
             return best_key
@@ -489,7 +516,7 @@ class S3FIFOPrefixPolicy(CachePolicy):
     def on_become_leaf(self, tier: str, key: str) -> None:
         self._push_leaf_queue(tier, key)
 
-    def _evict_from_s(self, tier: str) -> str | None:
+    def _evict_from_s(self, tier: str, now_ms: float) -> str | None:
         heap = self._s_leaf_heap[tier]
         s_set = self._s_set[tier]
         pos_map = self._pos[tier]
@@ -503,7 +530,8 @@ class S3FIFOPrefixPolicy(CachePolicy):
             pos, key = heapq.heappop(heap)
             if key not in s_set or pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key):
                 continue
-            if blocks[key].ref_count > 0:
+            rec = blocks[key]
+            if rec.ref_count > 0 or rec.ready_ms > now_ms:
                 skipped.append((pos, key))
                 continue
             if freq_map.get(key, 0) > 0:
@@ -517,7 +545,7 @@ class S3FIFOPrefixPolicy(CachePolicy):
             heapq.heappush(heap, entry)
         return victim
 
-    def _evict_from_m(self, tier: str) -> str | None:
+    def _evict_from_m(self, tier: str, now_ms: float) -> str | None:
         heap = self._m_leaf_heap[tier]
         m_set = self._m_set[tier]
         pos_map = self._pos[tier]
@@ -531,7 +559,8 @@ class S3FIFOPrefixPolicy(CachePolicy):
             pos, key = heapq.heappop(heap)
             if key not in m_set or pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key):
                 continue
-            if blocks[key].ref_count > 0:
+            rec = blocks[key]
+            if rec.ref_count > 0 or rec.ready_ms > now_ms:
                 skipped.append((pos, key))
                 continue
             f = freq_map.get(key, 0)
@@ -551,31 +580,32 @@ class S3FIFOPrefixPolicy(CachePolicy):
     def select_victim(self, tier: str, now_ms: float) -> str:
         prefer_s = len(self._s_set[tier]) >= self._small_cap[tier] or not self._m_set[tier]
         if prefer_s:
-            v = self._evict_from_s(tier)
+            v = self._evict_from_s(tier, now_ms)
             if v is not None:
                 return v
-            v = self._evict_from_m(tier)
+            v = self._evict_from_m(tier, now_ms)
             if v is not None:
                 return v
         else:
-            v = self._evict_from_m(tier)
+            v = self._evict_from_m(tier, now_ms)
             if v is not None:
                 return v
-            v = self._evict_from_s(tier)
+            v = self._evict_from_s(tier, now_ms)
             if v is not None:
                 return v
 
-        # Guaranteed fallback scan over leaves
+        # Guaranteed fallback scan over leaves (ready first, then oldest in-flight)
         blocks = self.ctx.blocks
         ctx = self.ctx
         pos_map = self._pos[tier]
-        best_pos: int | None = None
+        best_rank: tuple[int, int] | None = None
         best_key: str | None = None
         for key in ctx.tiers[tier]:
             if ctx.is_tier_leaf(tier, key) and blocks[key].ref_count == 0:
-                p = pos_map.get(key, 0)
-                if best_pos is None or p < best_pos:
-                    best_pos = p
+                inflight = 1 if blocks[key].ready_ms > now_ms else 0
+                rank = (inflight, pos_map.get(key, 0))
+                if best_rank is None or rank < best_rank:
+                    best_rank = rank
                     best_key = key
         if best_key is not None:
             return best_key
@@ -685,14 +715,16 @@ class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
         return exp is not None and exp > now_ms
 
     def _is_inflight_dma(self, tier: str, key: str, now_ms: float) -> bool:
-        if tier != "L1":
-            return False
         rec = self.ctx.blocks[key]
-        return bool(getattr(rec, "prefetch_ready_ms", 0.0) > now_ms)
+        return bool(getattr(rec, "ready_ms", 0.0) > now_ms)
 
     def get_pinned_l1_bytes(self, now_ms: float) -> int:
         self._purge_expired_pins(now_ms)
         return len(self._pinned_l1) * self.ctx.config.kv_bytes_per_block
+
+    def pinned_l1_keys(self, now_ms: float) -> frozenset[str]:
+        self._purge_expired_pins(now_ms)
+        return frozenset(self._pinned_l1.keys())
 
     def on_insert(
         self,
@@ -1043,7 +1075,7 @@ class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
                 or self._is_pinned_l1(tier, key, now_ms)
             ):
                 continue
-            if blocks[key].ref_count > 0:
+            if self._is_inflight_dma(tier, key, now_ms) or blocks[key].ref_count > 0:
                 skipped.append((heat, pos, key))
                 continue
             victim = key
@@ -1096,21 +1128,25 @@ class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
         if v is not None:
             return v
 
-        # Band 3: Emergency anti-deadlock preemption of oldest L1 TOOL_WAIT pin
+        # Band 3: Emergency anti-deadlock preemption of oldest ready L1 TOOL_WAIT pin
         blocks = self.ctx.blocks
         ctx = self.ctx
         if tier == "L1" and self._pinned_l1:
-            for key in list(self._pinned_l1.keys()):
-                if key in ctx.tiers["L1"] and ctx.is_tier_leaf("L1", key) and blocks[key].ref_count == 0:
-                    self._unpin_key_completely(key)
-                    return key
+            for allow_inflight in (False, True):
+                for key in list(self._pinned_l1.keys()):
+                    if key in ctx.tiers["L1"] and ctx.is_tier_leaf("L1", key) and blocks[key].ref_count == 0:
+                        if not allow_inflight and self._is_inflight_dma(tier, key, now_ms):
+                            continue
+                        self._unpin_key_completely(key)
+                        return key
 
-        # Guaranteed complete leaf scan fallback (prioritizing Band 0 < 1 < 2 < 3)
-        best_rank: tuple[int, int] | None = None
+        # Guaranteed complete leaf scan fallback (always preferring ready blocks over in-flight blocks, then Band 0..4)
+        best_rank: tuple[int, int, int] | None = None
         best_key: str | None = None
         pos_map = self._pos[tier]
         for key in ctx.tiers[tier]:
             if ctx.is_tier_leaf(tier, key) and blocks[key].ref_count == 0:
+                inflight_rank = 1 if self._is_inflight_dma(tier, key, now_ms) else 0
                 if self._is_pinned_l1(tier, key, now_ms):
                     band = 4
                 elif self._trunk_heat.get(key, 0) > 0:
@@ -1121,7 +1157,7 @@ class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
                     band = 1
                 else:
                     band = 2
-                rank = (band, pos_map.get(key, 0))
+                rank = (inflight_rank, band, pos_map.get(key, 0))
                 if best_rank is None or rank < best_rank:
                     best_rank = rank
                     best_key = key

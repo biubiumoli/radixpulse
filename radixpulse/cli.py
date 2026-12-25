@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from .adapters import detect_and_load_trace, export_mooncake_jsonl
 from .benchmark import run_benchmark_suite
 from .policies import POLICY_NAMES
 from .schema import GIB, HardwareConfig, load_trace_jsonl, validate_float
@@ -33,8 +34,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     # replay
-    p_replay = sub.add_parser("replay", help="Replay a single JSONL trace under a chosen policy.")
-    p_replay.add_argument("--trace", type=str, required=True, help="Path to input .jsonl trace file.")
+    p_replay = sub.add_parser("replay", help="Replay a RadixPulse, Mooncake FAST'25, or BurstGPT/vLLM trace.")
+    p_replay.add_argument("--trace", type=str, required=True, help="Path to input .jsonl or .csv trace file.")
+    p_replay.add_argument(
+        "--format",
+        type=str,
+        default="auto",
+        choices=["auto", "radixpulse", "mooncake", "burstgpt"],
+        help="Input trace schema format (auto-detected by default).",
+    )
     p_replay.add_argument(
         "--policy",
         type=str,
@@ -56,6 +64,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional file path to write JSON summary output.",
     )
+
+    # export-mooncake
+    p_mc = sub.add_parser(
+        "export-mooncake",
+        help="Export a RadixPulse trace into Mooncake FAST'25 / SGLang bench_serving JSONL.",
+    )
+    p_mc.add_argument("--trace", type=str, required=True, help="Path to input RadixPulse .jsonl trace.")
+    p_mc.add_argument("--output", type=str, required=True, help="Path to output Mooncake-format .jsonl file.")
+    p_mc.add_argument("--chunk-tokens", type=int, default=512, help="Tokens per Mooncake hash_id chunk (default 512).")
 
     # generate-traces
     p_gen = sub.add_parser("generate-traces", help="Generate all 6 canonical JSONL trace files.")
@@ -90,10 +107,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"(P95 reduction {comp['ttft_p95_reduction_vs_radix_lru_pct']:+.1f}% vs RadixLRU) | "
                 f"L3 Read: Radix={comp['radix_lru_l3_read_gib']:.2f}GiB -> PG={comp['phaseguard_l3_read_gib']:.2f}GiB"
             )
+        imp_rows = summary.get("imperfect_signal_ablation", [])
+        if imp_rows:
+            print("Imperfect lifecycle-signal robustness ablation (PhaseGuard-KV):")
+            for row in imp_rows:
+                print(
+                    f"  {row['scenario']:28s} | P95={row['ttft_p95_ms']:7.2f}ms "
+                    f"(ideal={row['ideal_ttft_p95_ms']:6.2f}ms, RadixLRU={row['radix_lru_ttft_p95_ms']:7.2f}ms, "
+                    f"retention={row['p95_gain_retention_pct']:6.2f}%)"
+                )
         return 0
 
     if args.command == "replay":
-        events = load_trace_jsonl(args.trace)
+        events = detect_and_load_trace(args.trace, fmt=args.format)
         l1_gib = validate_float("l1_gib", args.l1_gib, strict_positive=True)
         l2_gib = validate_float("l2_gib", args.l2_gib, min_value=0.0)
         l3_gib = validate_float("l3_gib", args.l3_gib, min_value=0.0)
@@ -115,6 +141,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(rendered + "\n", encoding="utf-8")
         print(rendered)
+        return 0
+
+    if args.command == "export-mooncake":
+        events = load_trace_jsonl(args.trace)
+        out = export_mooncake_jsonl(events, args.output, chunk_tokens=args.chunk_tokens)
+        print(f"Exported Mooncake FAST'25 / SGLang trace -> {out}")
         return 0
 
     if args.command == "generate-traces":

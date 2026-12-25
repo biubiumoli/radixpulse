@@ -1,5 +1,14 @@
 """RadixPulse: Deterministic Agentic KV-Cache Trace Corpus, Replayer & 3-Tier Simulator."""
 
+from .adapters import (
+    AdapterMetadata,
+    detect_and_load_trace,
+    export_mooncake_jsonl,
+    load_burstgpt_csv,
+    load_burstgpt_csv_with_metadata,
+    load_mooncake_jsonl,
+    load_mooncake_jsonl_with_metadata,
+)
 from .benchmark import run_benchmark_suite
 from .policies import (
     POLICY_NAMES,
@@ -20,6 +29,7 @@ from .schema import (
     VALID_EVENT_TYPES,
     VALID_PHASES,
     HardwareConfig,
+    SignalNoiseConfig,
     TraceEvent,
     compute_prefix_keys,
     load_trace_jsonl,
@@ -32,14 +42,16 @@ from .simulator import (
     SimulationResult,
     StepRecord,
     TimelineFrame,
+    apply_signal_imperfections,
     simulate_trace,
 )
 from .traces import generate_all_traces, generate_regime_trace, write_all_traces
 
-__version__ = "1.0.0"
+__version__ = "2.1.0"
 
 __all__ = [
     "ALL_REGIMES",
+    "AdapterMetadata",
     "BlockRecord",
     "CachePolicy",
     "FIFOPolicy",
@@ -54,6 +66,7 @@ __all__ = [
     "PhaseGuardKVPolicy",
     "RadixLRUPolicy",
     "S3FIFOPrefixPolicy",
+    "SignalNoiseConfig",
     "SimulationResult",
     "StepRecord",
     "TimelineFrame",
@@ -61,10 +74,17 @@ __all__ = [
     "VALID_EVENT_TYPES",
     "VALID_PHASES",
     "__version__",
+    "apply_signal_imperfections",
     "compute_prefix_keys",
     "create_policy",
+    "detect_and_load_trace",
+    "export_mooncake_jsonl",
     "generate_all_traces",
     "generate_regime_trace",
+    "load_burstgpt_csv",
+    "load_burstgpt_csv_with_metadata",
+    "load_mooncake_jsonl",
+    "load_mooncake_jsonl_with_metadata",
     "load_trace_jsonl",
     "run_benchmark_suite",
     "save_trace_jsonl",

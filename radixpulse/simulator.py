@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
 import math
-from dataclasses import dataclass, field
-from typing import Any, Sequence
+import random
+from typing import Any, Callable, Sequence
 
 from .policies import TIERS, CachePolicy, create_policy
 from .schema import (
     GIB,
     HardwareConfig,
+    SignalNoiseConfig,
     TraceEvent,
     compute_prefix_keys,
     validate_trace_events,
@@ -47,7 +50,135 @@ class BlockRecord:
     seen_sessions: set[str] = field(default_factory=set)
     is_private_suffix: bool = False
     prefetched_unconsumed: bool = False
-    prefetch_ready_ms: float = 0.0
+    ready_ms: float = 0.0
+    ready_source: str = ""
+    resident_in_l3: bool = False
+    l3_ready_ms: float = 0.0
+
+    @property
+    def prefetch_ready_ms(self) -> float:
+        return self.ready_ms if self.ready_source == "prefetch" else 0.0
+
+    @prefetch_ready_ms.setter
+    def prefetch_ready_ms(self, val: float) -> None:
+        self.ready_ms = val
+        if val > 0.0:
+            self.ready_source = "prefetch"
+
+
+def apply_signal_imperfections(
+    events: Sequence[TraceEvent],
+    noise: SignalNoiseConfig,
+) -> tuple[list[TraceEvent], dict[str, int]]:
+    """Deterministically apply causal lifecycle-signal delays and drops (zero time-travel).
+
+    - Delayed TOOL_CALL_EMIT / PREFETCH_HINT events are shifted later in time; if a delayed
+      signal would arrive at or after the session/branch's next LLM_STEP or SESSION_COMPLETE,
+      it is discarded as stale upon arrival (matching real step-versioned RPC filtering).
+    - BRANCH_PRUNED and PREFETCH_HINT drops use a deterministic seeded PRNG.
+    - All LLM_STEP, SUBAGENT_FANOUT, and SESSION_COMPLETE events remain untouched.
+    """
+    validated = validate_trace_events(events)
+    stats: dict[str, int] = {
+        "tool_emit_total": 0,
+        "tool_emit_delayed": 0,
+        "tool_emit_dropped": 0,
+        "tool_emit_dropped_stale": 0,
+        "branch_pruned_total": 0,
+        "branch_pruned_dropped": 0,
+        "prefetch_hint_total": 0,
+        "prefetch_hint_delayed": 0,
+        "prefetch_hint_dropped": 0,
+        "prefetch_hint_dropped_stale": 0,
+        "other_hooks_dropped": 0,
+    }
+    if noise.is_ideal:
+        for evt in validated:
+            if evt.event_type == "TOOL_CALL_EMIT":
+                stats["tool_emit_total"] += 1
+            elif evt.event_type == "BRANCH_PRUNED":
+                stats["branch_pruned_total"] += 1
+            elif evt.event_type == "PREFETCH_HINT":
+                stats["prefetch_hint_total"] += 1
+        return validated, stats
+
+    # Precompute causal next LLM_STEP / SESSION_COMPLETE timestamp for each event index
+    next_boundary_ts: list[float | None] = [None] * len(validated)
+    next_branch_ts: dict[tuple[str, str], float] = {}
+    next_session_complete_ts: dict[str, float] = {}
+    for idx in range(len(validated) - 1, -1, -1):
+        evt = validated[idx]
+        bkey = (evt.session_id, evt.branch_id)
+        b_ts = next_branch_ts.get(bkey)
+        s_ts = next_session_complete_ts.get(evt.session_id)
+        if b_ts is not None and s_ts is not None:
+            next_boundary_ts[idx] = min(b_ts, s_ts)
+        elif b_ts is not None:
+            next_boundary_ts[idx] = b_ts
+        elif s_ts is not None:
+            next_boundary_ts[idx] = s_ts
+
+        if evt.event_type == "LLM_STEP":
+            next_branch_ts[bkey] = evt.timestamp_ms
+        elif evt.event_type == "SESSION_COMPLETE":
+            next_session_complete_ts[evt.session_id] = evt.timestamp_ms
+
+    rng = random.Random(noise.seed)
+    gh = noise.global_hook_drop_prob
+    bp_eff = 1.0 - (1.0 - noise.branch_pruned_drop_prob) * (1.0 - gh)
+    pf_eff = 1.0 - (1.0 - noise.prefetch_hint_drop_prob) * (1.0 - gh)
+    perturbed: list[tuple[float, int, TraceEvent]] = []
+
+    for idx, evt in enumerate(validated):
+        bound_ts = next_boundary_ts[idx]
+        if evt.event_type == "TOOL_CALL_EMIT":
+            stats["tool_emit_total"] += 1
+            if gh > 0.0 and rng.random() < gh:
+                stats["tool_emit_dropped"] += 1
+                continue
+            if noise.tool_emit_delay_ms > 0.0:
+                new_ts = round(evt.timestamp_ms + noise.tool_emit_delay_ms, 3)
+                if bound_ts is not None and new_ts >= bound_ts:
+                    stats["tool_emit_dropped_stale"] += 1
+                    continue
+                stats["tool_emit_delayed"] += 1
+                delayed = replace(evt, timestamp_ms=new_ts)
+                perturbed.append((new_ts, idx, delayed))
+            else:
+                perturbed.append((evt.timestamp_ms, idx, evt))
+        elif evt.event_type == "BRANCH_PRUNED":
+            stats["branch_pruned_total"] += 1
+            if bp_eff > 0.0 and rng.random() < bp_eff:
+                stats["branch_pruned_dropped"] += 1
+                continue
+            perturbed.append((evt.timestamp_ms, idx, evt))
+        elif evt.event_type == "PREFETCH_HINT":
+            stats["prefetch_hint_total"] += 1
+            if pf_eff > 0.0 and rng.random() < pf_eff:
+                stats["prefetch_hint_dropped"] += 1
+                continue
+            if noise.prefetch_hint_delay_ms > 0.0:
+                new_ts = round(evt.timestamp_ms + noise.prefetch_hint_delay_ms, 3)
+                if bound_ts is not None and new_ts >= bound_ts:
+                    stats["prefetch_hint_dropped_stale"] += 1
+                    continue
+                stats["prefetch_hint_delayed"] += 1
+                new_lead = max(0.0, round(evt.lead_time_ms - noise.prefetch_hint_delay_ms, 3))
+                delayed = replace(evt, timestamp_ms=new_ts, lead_time_ms=new_lead)
+                perturbed.append((new_ts, idx, delayed))
+            else:
+                perturbed.append((evt.timestamp_ms, idx, evt))
+        elif evt.event_type in ("SUBAGENT_FANOUT", "SESSION_COMPLETE"):
+            if gh > 0.0 and rng.random() < gh:
+                stats["other_hooks_dropped"] += 1
+                continue
+            perturbed.append((evt.timestamp_ms, idx, evt))
+        else:
+            perturbed.append((evt.timestamp_ms, idx, evt))
+
+    perturbed.sort(key=lambda item: (item[0], item[1]))
+    out_events = validate_trace_events([item[2] for item in perturbed])
+    return out_events, stats
 
 
 @dataclass(frozen=True)
@@ -96,7 +227,7 @@ class StepRecord:
 
 @dataclass(frozen=True)
 class TimelineFrame:
-    """Compact stepped telemetry frame for interactive Web UI replay."""
+    """Compact stepped telemetry frame for interactive Web UI 60fps race & Radix-Tree replay."""
 
     event_index: int
     timestamp_ms: float
@@ -116,6 +247,16 @@ class TimelineFrame:
     cumulative_l3_read_gib: float
     shed_blocks: int
     prefetch_blocks: int
+    evicted_l1_to_l2: int = 0
+    evicted_l2_to_l3: int = 0
+    l2_stall_ms: float = 0.0
+    l3_stall_ms: float = 0.0
+    prefill_ms: float = 0.0
+    running_p95_ms: float | None = None
+    running_l1_hit_rate: float = 0.0
+    cumulative_shed_gib: float = 0.0
+    cumulative_prefetch_gib: float = 0.0
+    radix_branches: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -137,6 +278,16 @@ class TimelineFrame:
             "cumulative_l3_read_gib": round(self.cumulative_l3_read_gib, 4),
             "shed_blocks": self.shed_blocks,
             "prefetch_blocks": self.prefetch_blocks,
+            "evicted_l1_to_l2": self.evicted_l1_to_l2,
+            "evicted_l2_to_l3": self.evicted_l2_to_l3,
+            "l2_stall_ms": round(self.l2_stall_ms, 3),
+            "l3_stall_ms": round(self.l3_stall_ms, 3),
+            "prefill_ms": round(self.prefill_ms, 3),
+            "running_p95_ms": round(self.running_p95_ms, 3) if self.running_p95_ms is not None else None,
+            "running_l1_hit_rate": round(self.running_l1_hit_rate, 5),
+            "cumulative_shed_gib": round(self.cumulative_shed_gib, 4),
+            "cumulative_prefetch_gib": round(self.cumulative_prefetch_gib, 4),
+            "radix_branches": list(self.radix_branches),
         }
 
 
@@ -179,6 +330,7 @@ class SimulationResult:
     peak_l3_used_bytes: int
     peak_l1_pinned_bytes: int
     invariants_verified: bool
+    l3_clean_relink_bytes: int = 0
     steps: list[StepRecord] = field(default_factory=list)
     timeline: list[TimelineFrame] = field(default_factory=list)
 
@@ -214,6 +366,10 @@ class SimulationResult:
     def shed_gib(self) -> float:
         return self.shed_bytes / GIB
 
+    @property
+    def l3_clean_relink_gib(self) -> float:
+        return self.l3_clean_relink_bytes / GIB
+
     def summary_dict(self) -> dict[str, Any]:
         return {
             "regime": self.regime,
@@ -248,6 +404,8 @@ class SimulationResult:
             "l2_write_gib": round(self.l2_write_gib, 6),
             "l3_read_gib": round(self.l3_read_gib, 6),
             "l3_write_gib": round(self.l3_write_gib, 6),
+            "l3_clean_relink_bytes": self.l3_clean_relink_bytes,
+            "l3_clean_relink_gib": round(self.l3_clean_relink_gib, 6),
             "prefetch_bytes": self.prefetch_bytes,
             "prefetch_gib": round(self.prefetch_gib, 6),
             "wasted_prefetch_bytes": self.wasted_prefetch_bytes,
@@ -262,6 +420,49 @@ class SimulationResult:
             "peak_l1_pinned_bytes": self.peak_l1_pinned_bytes,
             "invariants_verified": self.invariants_verified,
         }
+
+
+class _BusChannel:
+    """Strict non-overlapping interval scheduler for a physical bus (PCIe H2D, PCIe D2H, or NVMe).
+
+    Guarantees zero bus overlap while preventing phantom head-of-line idle blocking when
+    a transfer with a future upstream dependency (e.g. Hop 2 of an L3 read or writeback of
+    an in-flight decode block) is scheduled ahead of an otherwise-idle bus window.
+    """
+
+    def __init__(self) -> None:
+        self._intervals: list[tuple[float, float]] = []
+        self.free_ms: float = 0.0
+
+    def reset_to(self, val: float) -> None:
+        self._intervals.clear()
+        self.free_ms = float(val)
+        if self.free_ms > 0.0:
+            self._intervals.append((0.0, self.free_ms))
+
+    def active_intervals(self, now_ms: float) -> list[tuple[float, float]]:
+        return [(round(s, 9), round(e, 9)) for s, e in self._intervals if e > now_ms]
+
+    def schedule(self, now_ms: float, dep_ready_ms: float, duration_ms: float) -> float:
+        earliest = max(now_ms, dep_ready_ms)
+        if self._intervals and self._intervals[0][1] <= now_ms:
+            self._intervals = [iv for iv in self._intervals if iv[1] > now_ms]
+
+        cand = earliest
+        insert_pos = len(self._intervals)
+        for idx, (start, end) in enumerate(self._intervals):
+            if end <= cand:
+                continue
+            if cand + duration_ms <= start:
+                insert_pos = idx
+                break
+            cand = end
+        done = cand + duration_ms
+        if duration_ms > 0.0:
+            self._intervals.insert(insert_pos, (cand, done))
+        if done > self.free_ms:
+            self.free_ms = done
+        return done
 
 
 class KVCacheSimulator:
@@ -284,16 +485,31 @@ class KVCacheSimulator:
         self._branch_blocks: dict[tuple[str, str], set[str]] = {}
         self._session_branches: dict[str, set[str]] = {}
         self._branch_last_prefix: dict[tuple[str, str], list[str]] = {}
+        self._branch_last_seen: dict[tuple[str, str], tuple[float, str, str | None]] = {}
 
-        # Serialized physical bus clocks (ms)
-        self.pcie_bus_free_ms: float = 0.0
-        self.nvme_bus_free_ms: float = 0.0
+        # Per-event eviction delta counters for timeline fluid visualization
+        self._step_evicted_l1_to_l2: int = 0
+        self._step_evicted_l2_to_l3: int = 0
+
+        # Serialized physical bus schedulers (ms):
+        # Full-duplex PCIe Gen5 separates H2D (L2->L1 & L3 Hop-2) and D2H (L1->L2);
+        # shared NVMe bus serializes L3 Hop-1 reads & new L2->L3 writebacks.
+        self._pcie_h2d_bus = _BusChannel()
+        self._pcie_d2h_bus = _BusChannel()
+        self._nvme_bus = _BusChannel()
+        self._burst_d2h_event_id: int = -1
+        self._burst_nvme_wb_event_id: int = -1
+        self._current_event_seq: int = 0
+
+        # Bounded physical L3 SSD residency ledger (tracks clean immutable copies on L3, <= l3_capacity_blocks)
+        self._l3_persisted: OrderedDict[str, None] = OrderedDict()
 
         # Exact integer byte counters
         self.l2_read_bytes: int = 0
         self.l2_write_bytes: int = 0
         self.l3_read_bytes: int = 0
         self.l3_write_bytes: int = 0
+        self.l3_clean_relink_bytes: int = 0
         self.prefetch_bytes: int = 0
         self.wasted_prefetch_bytes: int = 0
         self.shed_bytes: int = 0
@@ -305,6 +521,39 @@ class KVCacheSimulator:
         self.peak_l1_pinned_bytes: int = 0
 
         self.policy.bind(self)  # type: ignore[arg-type]
+
+    @property
+    def pcie_h2d_free_ms(self) -> float:
+        return self._pcie_h2d_bus.free_ms
+
+    @pcie_h2d_free_ms.setter
+    def pcie_h2d_free_ms(self, val: float) -> None:
+        self._pcie_h2d_bus.reset_to(val)
+
+    @property
+    def pcie_d2h_free_ms(self) -> float:
+        return self._pcie_d2h_bus.free_ms
+
+    @pcie_d2h_free_ms.setter
+    def pcie_d2h_free_ms(self, val: float) -> None:
+        self._pcie_d2h_bus.reset_to(val)
+
+    @property
+    def nvme_bus_free_ms(self) -> float:
+        return self._nvme_bus.free_ms
+
+    @nvme_bus_free_ms.setter
+    def nvme_bus_free_ms(self, val: float) -> None:
+        self._nvme_bus.reset_to(val)
+
+    @property
+    def pcie_bus_free_ms(self) -> float:
+        """Alias for PCIe H2D bus clock (L2->L1 reads, async prefetches, and L3 Hop-2 reloads)."""
+        return self._pcie_h2d_bus.free_ms
+
+    @pcie_bus_free_ms.setter
+    def pcie_bus_free_ms(self, val: float) -> None:
+        self._pcie_h2d_bus.reset_to(val)
 
     def is_tier_leaf(self, tier: str, key: str) -> bool:
         return self._children_in_tier_count[tier].get(key, 0) == 0
@@ -373,6 +622,60 @@ class KVCacheSimulator:
             else:
                 cmap[p] = new_cnt
 
+    def _mark_l3_persisted(self, key: str) -> None:
+        cap = self.config.l3_capacity_blocks
+        if cap <= 0:
+            return
+        self._l3_persisted[key] = None
+        self._l3_persisted.move_to_end(key)
+        self.blocks[key].resident_in_l3 = True
+        while len(self._l3_persisted) > cap:
+            evict_shadow: str | None = None
+            for candidate in self._l3_persisted:
+                if candidate not in self.tiers["L3"]:
+                    evict_shadow = candidate
+                    break
+            if evict_shadow is None:
+                break
+            self._clear_l3_persisted(evict_shadow)
+
+    def _clear_l3_persisted(self, key: str) -> None:
+        self._l3_persisted.pop(key, None)
+        rec = self.blocks.get(key)
+        if rec is not None:
+            rec.resident_in_l3 = False
+            rec.l3_ready_ms = 0.0
+
+    def _demote_to_l3(self, victim: str, now_ms: float, prior_ready_ms: float) -> None:
+        cfg = self.config
+        bpb = cfg.kv_bytes_per_block
+        rec = self.blocks[victim]
+        self._ensure_tier_space("L3", now_ms)
+        self._insert_into_tier("L3", victim, now_ms, is_promotion=False)
+        if rec.resident_in_l3:
+            # Immutable content-addressed KV block already persisted in L3:
+            # metadata-only relink with zero physical NVMe write bytes and zero NVMe bus queuing.
+            self.l3_clean_relink_bytes += bpb
+            self._mark_l3_persisted(victim)
+            if rec.l3_ready_ms > now_ms:
+                rec.ready_ms = rec.l3_ready_ms
+                rec.ready_source = "wb_l3"
+            else:
+                rec.ready_ms = 0.0
+                rec.ready_source = ""
+        else:
+            self.l3_write_bytes += bpb
+            self._step_evicted_l2_to_l3 += 1
+            # Shared NVMe bus serializes L3 reads and new L2->L3 writebacks with upstream ready_ms
+            overhead = 0.0 if self._burst_nvme_wb_event_id == self._current_event_seq else cfg.l3_access_overhead_ms
+            self._burst_nvme_wb_event_id = self._current_event_seq
+            nvme_ms = overhead + (bpb / cfg.l3_nvme_bw_bytes_per_s) * 1000.0
+            nvme_done = self._nvme_bus.schedule(now_ms, prior_ready_ms, nvme_ms)
+            rec.ready_ms = nvme_done
+            rec.l3_ready_ms = nvme_done
+            rec.ready_source = "wb_l3"
+            self._mark_l3_persisted(victim)
+
     def _evict_specific(self, tier: str, victim: str, now_ms: float) -> None:
         rec = self.blocks[victim]
         if rec.ref_count > 0:
@@ -383,27 +686,37 @@ class KVCacheSimulator:
                 f"(tier_child_count={self.tier_child_count(tier, victim)})"
             )
 
-        bpb = self.config.kv_bytes_per_block
+        cfg = self.config
+        bpb = cfg.kv_bytes_per_block
+        prior_ready_ms = rec.ready_ms
         self._remove_from_tier(tier, victim)
         if tier == "L1" and rec.prefetched_unconsumed:
             self.wasted_prefetch_bytes += bpb
             rec.prefetched_unconsumed = False
 
         if tier == "L1":
-            if self.config.l2_capacity_blocks > 0:
+            if cfg.l2_capacity_blocks > 0:
                 self._ensure_tier_space("L2", now_ms)
                 self._insert_into_tier("L2", victim, now_ms, is_promotion=False)
                 self.l2_write_bytes += bpb
-            elif self.config.l3_capacity_blocks > 0:
-                self._ensure_tier_space("L3", now_ms)
-                self._insert_into_tier("L3", victim, now_ms, is_promotion=False)
-                self.l3_write_bytes += bpb
+                self._step_evicted_l1_to_l2 += 1
+                # Full-duplex PCIe Gen5 D2H writeback clock (strict non-overlapping interval scheduling)
+                overhead = 0.0 if self._burst_d2h_event_id == self._current_event_seq else cfg.l2_access_overhead_ms
+                self._burst_d2h_event_id = self._current_event_seq
+                d2h_ms = overhead + (bpb / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
+                d2h_done = self._pcie_d2h_bus.schedule(now_ms, prior_ready_ms, d2h_ms)
+                rec.ready_ms = d2h_done
+                rec.ready_source = "wb_l2"
+            elif cfg.l3_capacity_blocks > 0:
+                self._demote_to_l3(victim, now_ms, prior_ready_ms)
         elif tier == "L2":
-            if self.config.l3_capacity_blocks > 0:
-                self._ensure_tier_space("L3", now_ms)
-                self._insert_into_tier("L3", victim, now_ms, is_promotion=False)
-                self.l3_write_bytes += bpb
-        # L3 eviction drops the block completely
+            if cfg.l3_capacity_blocks > 0:
+                self._demote_to_l3(victim, now_ms, prior_ready_ms)
+        else:
+            # Evicted out of L3 SSD: physical SSD block reclaimed
+            self._clear_l3_persisted(victim)
+            rec.ready_ms = 0.0
+            rec.ready_source = ""
 
     def _ensure_tier_space(self, tier: str, now_ms: float) -> None:
         cap = self.config.tier_capacity_blocks(tier)
@@ -483,6 +796,18 @@ class KVCacheSimulator:
                 if recomputed != self._children_in_tier_count[tier]:
                     raise AssertionError(f"children_in_tier_count mismatch in {tier}")
 
+            # Verify bounded physical L3 SSD residency ledger consistency
+            if len(self._l3_persisted) > self.config.l3_capacity_blocks:
+                raise AssertionError(
+                    f"Physical L3 persisted ledger overflow: {len(self._l3_persisted)} > {self.config.l3_capacity_blocks}"
+                )
+            for k in self.tiers["L3"]:
+                if not self.blocks[k].resident_in_l3 or k not in self._l3_persisted:
+                    raise AssertionError(f"L3 resident block {k} missing resident_in_l3 / _l3_persisted tracking")
+            for k in self._l3_persisted:
+                if not self.blocks[k].resident_in_l3:
+                    raise AssertionError(f"Block {k} in _l3_persisted but resident_in_l3=False")
+
     def _resolve_event_prefix_keys(self, event: TraceEvent) -> list[str]:
         if event.block_ids:
             return compute_prefix_keys(event.block_ids)
@@ -533,47 +858,85 @@ class KVCacheSimulator:
         hit_keys = prompt_keys[:first_miss]
         recompute_keys = prompt_keys[first_miss:]
 
-        # 2. Check prefetched L1 hits (consume flag + unconditional concurrent in-flight DMA barrier)
-        inflight_prefetch_ready_ms = 0.0
+        # 2. Unified KV readiness barrier across in-flight L1 blocks (prefetch, demand promotion, prefill/output KV)
+        inflight_l2_ready_ms = 0.0
+        inflight_l3_ready_ms = 0.0
+        inflight_prefill_ready_ms = 0.0
         for k in l1_hit_keys:
             rec = self.blocks[k]
             if rec.prefetched_unconsumed:
                 rec.prefetched_unconsumed = False
-            if rec.prefetch_ready_ms > now_ms and rec.prefetch_ready_ms > inflight_prefetch_ready_ms:
-                inflight_prefetch_ready_ms = rec.prefetch_ready_ms
+            if rec.ready_ms > now_ms:
+                if rec.ready_source in ("prefetch", "l2_promote"):
+                    if rec.ready_ms > inflight_l2_ready_ms:
+                        inflight_l2_ready_ms = rec.ready_ms
+                elif rec.ready_source == "l3_promote":
+                    if rec.ready_ms > inflight_l3_ready_ms:
+                        inflight_l3_ready_ms = rec.ready_ms
+                else:
+                    if rec.ready_ms > inflight_prefill_ready_ms:
+                        inflight_prefill_ready_ms = rec.ready_ms
 
-        # 3. Causal serialized PCIe (L2) and NVMe (L3) transfer latency
+        # 3. Causal serialized PCIe H2D (L2->L1) and 2-hop NVMe -> Host DRAM -> PCIe H2D (L3->L1) transfer latency
         l2_fetch_bytes = len(l2_hit_keys) * bpb
+        l2_done_ms = now_ms
         if l2_fetch_bytes > 0:
-            bus_start = max(now_ms, self.pcie_bus_free_ms)
+            max_l2_dep_ms = max((self.blocks[k].ready_ms for k in l2_hit_keys), default=0.0)
             l2_transfer_ms = cfg.l2_access_overhead_ms + (l2_fetch_bytes / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
-            self.pcie_bus_free_ms = bus_start + l2_transfer_ms
+            l2_done_ms = self._pcie_h2d_bus.schedule(now_ms, max_l2_dep_ms, l2_transfer_ms)
             l2_stall_ms = max(
-                self.pcie_bus_free_ms - now_ms,
-                max(0.0, inflight_prefetch_ready_ms - now_ms),
+                l2_done_ms - now_ms,
+                max(0.0, inflight_l2_ready_ms - now_ms),
             )
             self.l2_read_bytes += l2_fetch_bytes
-        elif inflight_prefetch_ready_ms > now_ms:
-            l2_stall_ms = inflight_prefetch_ready_ms - now_ms
+        elif inflight_l2_ready_ms > now_ms:
+            l2_stall_ms = inflight_l2_ready_ms - now_ms
+            l2_done_ms = inflight_l2_ready_ms
         else:
             l2_stall_ms = 0.0
 
         l3_fetch_bytes = len(l3_hit_keys) * bpb
+        l3_done_ms = now_ms
         if l3_fetch_bytes > 0:
-            nvme_start = max(now_ms, self.nvme_bus_free_ms)
-            l3_transfer_ms = cfg.l3_access_overhead_ms + (l3_fetch_bytes / cfg.l3_nvme_bw_bytes_per_s) * 1000.0
-            self.nvme_bus_free_ms = nvme_start + l3_transfer_ms
-            l3_stall_ms = self.nvme_bus_free_ms - now_ms
+            # 2-hop physical L3 read path:
+            # Hop 1: Shared NVMe SSD -> Host DRAM (6 GB/s + 1.80 ms overhead)
+            max_l3_dep_ms = max((self.blocks[k].ready_ms for k in l3_hit_keys), default=0.0)
+            nvme_transfer_ms = cfg.l3_access_overhead_ms + (l3_fetch_bytes / cfg.l3_nvme_bw_bytes_per_s) * 1000.0
+            nvme_done_ms = self._nvme_bus.schedule(now_ms, max_l3_dep_ms, nvme_transfer_ms)
+
+            # Hop 2: Host DRAM -> Full-Duplex PCIe Gen5 H2D -> GPU HBM (32 GB/s + 0.35 ms overhead)
+            h2d_transfer_ms = cfg.l2_access_overhead_ms + (l3_fetch_bytes / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
+            l3_done_ms = self._pcie_h2d_bus.schedule(now_ms, nvme_done_ms, h2d_transfer_ms)
+
+            l3_stall_ms = max(
+                l3_done_ms - now_ms,
+                max(0.0, inflight_l3_ready_ms - now_ms),
+            )
             self.l3_read_bytes += l3_fetch_bytes
+            for k in l3_hit_keys:
+                self._mark_l3_persisted(k)
+        elif inflight_l3_ready_ms > now_ms:
+            l3_stall_ms = inflight_l3_ready_ms - now_ms
+            l3_done_ms = inflight_l3_ready_ms
         else:
             l3_stall_ms = 0.0
 
-        # 4. Prefill latency & Total TTFT
+        inflight_prefill_wait_ms = max(0.0, inflight_prefill_ready_ms - now_ms)
+
+        # 4. Prefill latency, TTFT, and per-block incremental decode completion timestamps (S1A-P1-B)
         matched_blocks = len(hit_keys)
         matched_prefix_tokens = min(event.prompt_tokens, matched_blocks * cfg.block_size_tokens)
         uncached_tokens = event.prompt_tokens - matched_prefix_tokens
         prefill_ms = (uncached_tokens / cfg.prefill_tokens_per_s) * 1000.0
-        ttft_ms = cfg.base_decode_step_ms + max(l2_stall_ms, l3_stall_ms) + prefill_ms
+        kv_ready_wait_ms = max(l2_stall_ms, l3_stall_ms, inflight_prefill_wait_ms)
+        prefill_done_ms = now_ms + kv_ready_wait_ms + prefill_ms
+        ttft_ms = cfg.base_decode_step_ms + kv_ready_wait_ms + prefill_ms
+        effective_out_tokens = event.output_tokens if event.output_tokens > 0 else len(output_keys) * cfg.block_size_tokens
+        output_ready_by_key: dict[str, float] = {}
+        for out_idx, out_k in enumerate(output_keys):
+            cum_tokens = min(effective_out_tokens, (out_idx + 1) * cfg.block_size_tokens)
+            additional_decode_steps = max(0, cum_tokens - 1)
+            output_ready_by_key[out_k] = now_ms + ttft_ms + additional_decode_steps * cfg.base_decode_step_ms
 
         # 5. Ensure metadata records exist and clear any orphaned L2/L3 copies of recomputed/output keys
         seq_records: list[BlockRecord] = []
@@ -595,7 +958,7 @@ class KVCacheSimulator:
             rec.ref_count += 1
 
         try:
-            # Touch L1 hits and promote L2/L3 hits in causal prefix order
+            # Touch L1 hits and promote L2/L3 hits in causal prefix order (updating unified ready_ms)
             for k in hit_keys:
                 rec = self.blocks[k]
                 if rec.tier == "L1":
@@ -605,8 +968,15 @@ class KVCacheSimulator:
                     self._remove_from_tier(old_tier, k)
                     self._ensure_tier_space("L1", now_ms)
                     self._insert_into_tier("L1", k, now_ms, is_promotion=True)
+                    if old_tier == "L2":
+                        rec.ready_ms = l2_done_ms
+                        rec.ready_source = "l2_promote"
+                    else:
+                        rec.ready_ms = l3_done_ms
+                        rec.ready_source = "l3_promote"
 
-            # Materialize recomputed prompt suffix + generated output KV blocks into L1
+            # Materialize recomputed prompt suffix + generated output KV blocks into L1 with exact ready_ms
+            output_key_set = set(output_keys)
             for k in recompute_and_output:
                 rec = self.blocks[k]
                 if rec.tier == "L1":
@@ -617,12 +987,17 @@ class KVCacheSimulator:
                 else:
                     self._ensure_tier_space("L1", now_ms)
                     self._insert_into_tier("L1", k, now_ms, is_promotion=False)
+                if k in output_key_set:
+                    rec.ready_ms = output_ready_by_key[k]
+                    rec.ready_source = "decode"
+                else:
+                    rec.ready_ms = prefill_done_ms
+                    rec.ready_source = "prefill"
 
             # Update causal ownership & private-suffix classification
             owner_key = (event.session_id, event.branch_id)
             bset = self._branch_blocks.setdefault(owner_key, set())
             self._session_branches.setdefault(event.session_id, set()).add(event.branch_id)
-            output_key_set = set(output_keys)
             in_session_suffix = False
             is_child_or_branch = (event.parent_session_id is not None) or (event.branch_id != "main")
             for rec in seq_records:
@@ -687,18 +1062,25 @@ class KVCacheSimulator:
             self.blocks[k].ref_count += 1
 
         promoted: list[str] = []
+        max_pf_dep_ms = 0.0
         try:
             for k in target_l2_keys:
                 rec = self.blocks.get(k)
                 if rec is None or rec.tier != "L2":
                     continue
+                if rec.ready_ms > max_pf_dep_ms:
+                    max_pf_dep_ms = rec.ready_ms
                 if len(self.tiers["L1"]) >= cfg.l1_capacity_blocks:
                     victim = self.policy.select_prefetch_eviction_victim(now_ms)
                     if victim is None:
                         break
+                    # P0-01 FIX: Pop target k out of L2 FIRST so its L2 slot is freed before demoting L1 victim!
+                    self._remove_from_tier("L2", k)
                     self._evict_specific("L1", victim, now_ms)
-                self._remove_from_tier("L2", k)
-                self._insert_into_tier("L1", k, now_ms, is_promotion=True, is_prefetch=True)
+                    self._insert_into_tier("L1", k, now_ms, is_promotion=True, is_prefetch=True)
+                else:
+                    self._remove_from_tier("L2", k)
+                    self._insert_into_tier("L1", k, now_ms, is_promotion=True, is_prefetch=True)
                 promoted.append(k)
         finally:
             for k in guard_keys:
@@ -706,15 +1088,15 @@ class KVCacheSimulator:
 
         if promoted:
             pf_bytes = len(promoted) * bpb
-            bus_start = max(now_ms, self.pcie_bus_free_ms)
             dma_ms = cfg.l2_access_overhead_ms + (pf_bytes / cfg.l2_pcie_bw_bytes_per_s) * 1000.0
-            self.pcie_bus_free_ms = bus_start + dma_ms
+            pf_done_ms = self._pcie_h2d_bus.schedule(now_ms, max_pf_dep_ms, dma_ms)
             self.l2_read_bytes += pf_bytes
             self.prefetch_bytes += pf_bytes
             for k in promoted:
                 rec = self.blocks[k]
                 rec.prefetched_unconsumed = True
-                rec.prefetch_ready_ms = self.pcie_bus_free_ms
+                rec.ready_ms = pf_done_ms
+                rec.ready_source = "prefetch"
         return len(promoted)
 
     def _handle_branch_pruned(self, event: TraceEvent) -> int:
@@ -746,6 +1128,7 @@ class KVCacheSimulator:
                 continue
             old_tier = rec.tier
             self._remove_from_tier(old_tier, k)
+            self._clear_l3_persisted(k)
             if old_tier == "L1" and rec.prefetched_unconsumed:
                 self.wasted_prefetch_bytes += bpb
                 rec.prefetched_unconsumed = False
@@ -781,6 +1164,65 @@ class KVCacheSimulator:
             event, private_suffix_keys, unshared_prompt_keys, list(session_all), now_ms
         )
 
+    def _snapshot_radix_branches(
+        self,
+        evt: TraceEvent,
+        now_ms: float,
+        *,
+        max_branches: int = 10,
+    ) -> tuple[dict[str, Any], ...]:
+        """Extract compact ground-truth active Radix-Tree branch telemetry for 60fps UI replay."""
+        active_pins = self.policy.pinned_l1_keys(now_ms)
+        candidates: list[tuple[float, tuple[str, str]]] = []
+        for owner_key, prefix_keys in self._branch_last_prefix.items():
+            if not prefix_keys:
+                continue
+            seen_ts = self._branch_last_seen.get(owner_key, (0.0, "REASONING_STEP", None))[0]
+            boost = 1e9 if owner_key == (evt.session_id, evt.branch_id) else 0.0
+            candidates.append((seen_ts + boost, owner_key))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+
+        result: list[dict[str, Any]] = []
+        for _, owner_key in candidates[:max_branches]:
+            sid, bid = owner_key
+            prefix_keys = self._branch_last_prefix.get(owner_key, [])
+            l1_n = 0
+            l2_n = 0
+            l3_n = 0
+            shared_n = 0
+            pinned_n = 0
+            for k in prefix_keys:
+                rec = self.blocks.get(k)
+                if rec is None:
+                    continue
+                if len(rec.seen_sessions) > 1:
+                    shared_n += 1
+                if rec.tier == "L1":
+                    l1_n += 1
+                    if k in active_pins:
+                        pinned_n += 1
+                elif rec.tier == "L2":
+                    l2_n += 1
+                elif rec.tier == "L3":
+                    l3_n += 1
+            _, phase, parent_sid = self._branch_last_seen.get(owner_key, (now_ms, "REASONING_STEP", None))
+            label = sid if bid == "main" else f"{sid}:{bid}"
+            result.append(
+                {
+                    "id": label,
+                    "parent": parent_sid or "ROOT",
+                    "phase": phase,
+                    "total": len(prefix_keys),
+                    "shared": shared_n,
+                    "l1": l1_n,
+                    "l2": l2_n,
+                    "l3": l3_n,
+                    "pinned": pinned_n,
+                    "active": owner_key == (evt.session_id, evt.branch_id),
+                }
+            )
+        return tuple(result)
+
     def run(
         self,
         events: Sequence[TraceEvent],
@@ -788,9 +1230,13 @@ class KVCacheSimulator:
         verify_invariants: bool = False,
         deep_invariants: bool = False,
         record_timeline: bool = False,
+        signal_noise: SignalNoiseConfig | None = None,
+        step_observer: Callable[[int, TraceEvent, "KVCacheSimulator", StepRecord | None], None] | None = None,
     ) -> SimulationResult:
         """Execute the full causal trace through the 3-tier simulator."""
         validated = validate_trace_events(events)
+        if signal_noise is not None and not signal_noise.is_ideal:
+            validated, _ = apply_signal_imperfections(validated, signal_noise)
         regime = validated[0].regime if validated else "empty"
 
         steps: list[StepRecord] = []
@@ -803,21 +1249,37 @@ class KVCacheSimulator:
         l2_hit_blocks = 0
         l3_hit_blocks = 0
         recompute_blocks = 0
+        running_ttfts: list[float] = []
         last_ts = 0.0
 
         for idx, evt in enumerate(validated):
             last_ts = evt.timestamp_ms
+            self._current_event_seq = idx
+            self._step_evicted_l1_to_l2 = 0
+            self._step_evicted_l2_to_l3 = 0
             step_l1_hit = 0
             step_l2_hit = 0
             step_l3_hit = 0
             step_recomp = 0
             step_ttft = 0.0
+            step_l2_stall = 0.0
+            step_l3_stall = 0.0
+            step_prefill = 0.0
             step_shed = 0
             step_prefetch = 0
 
+            self._branch_last_seen[(evt.session_id, evt.branch_id)] = (
+                evt.timestamp_ms,
+                evt.phase,
+                evt.parent_session_id,
+            )
+
+            step_record: StepRecord | None = None
             if evt.event_type == "LLM_STEP":
                 step = self._handle_llm_step(evt)
+                step_record = step
                 steps.append(step)
+                running_ttfts.append(step.ttft_ms)
                 unique_prompt_keys.update(compute_prefix_keys(evt.block_ids))
                 total_prompt_blocks += step.prompt_blocks
                 total_prompt_tokens += step.prompt_tokens
@@ -830,6 +1292,9 @@ class KVCacheSimulator:
                 step_l3_hit = step.l3_hit_blocks
                 step_recomp = step.recompute_blocks
                 step_ttft = step.ttft_ms
+                step_l2_stall = step.l2_stall_ms
+                step_l3_stall = step.l3_stall_ms
+                step_prefill = step.prefill_ms
             elif evt.event_type == "TOOL_CALL_EMIT":
                 prefix_keys = self._resolve_event_prefix_keys(evt)
                 self.policy.on_tool_call_emit(evt, prefix_keys, evt.timestamp_ms)
@@ -846,6 +1311,8 @@ class KVCacheSimulator:
             self._update_watermarks(evt.timestamp_ms)
             if verify_invariants:
                 self.verify_invariants(evt.timestamp_ms, deep=deep_invariants)
+            if step_observer is not None:
+                step_observer(idx, evt, self, step_record)
 
             if record_timeline:
                 timeline.append(
@@ -868,6 +1335,16 @@ class KVCacheSimulator:
                         cumulative_l3_read_gib=self.l3_read_bytes / GIB,
                         shed_blocks=step_shed,
                         prefetch_blocks=step_prefetch,
+                        evicted_l1_to_l2=self._step_evicted_l1_to_l2,
+                        evicted_l2_to_l3=self._step_evicted_l2_to_l3,
+                        l2_stall_ms=step_l2_stall,
+                        l3_stall_ms=step_l3_stall,
+                        prefill_ms=step_prefill,
+                        running_p95_ms=percentile(running_ttfts, 95.0) if running_ttfts else None,
+                        running_l1_hit_rate=(l1_hit_blocks / total_prompt_blocks) if total_prompt_blocks > 0 else 0.0,
+                        cumulative_shed_gib=self.shed_bytes / GIB,
+                        cumulative_prefetch_gib=self.prefetch_bytes / GIB,
+                        radix_branches=self._snapshot_radix_branches(evt, evt.timestamp_ms),
                     )
                 )
 
@@ -922,6 +1399,7 @@ class KVCacheSimulator:
             l2_write_bytes=self.l2_write_bytes,
             l3_read_bytes=self.l3_read_bytes,
             l3_write_bytes=self.l3_write_bytes,
+            l3_clean_relink_bytes=self.l3_clean_relink_bytes,
             prefetch_bytes=self.prefetch_bytes,
             wasted_prefetch_bytes=self.wasted_prefetch_bytes,
             shed_bytes=self.shed_bytes,
@@ -944,6 +1422,7 @@ def simulate_trace(
     verify_invariants: bool = False,
     deep_invariants: bool = False,
     record_timeline: bool = False,
+    signal_noise: SignalNoiseConfig | None = None,
 ) -> SimulationResult:
     """Convenience function to run a single trace simulation."""
     sim = KVCacheSimulator(config=config, policy=policy)
@@ -952,4 +1431,5 @@ def simulate_trace(
         verify_invariants=verify_invariants,
         deep_invariants=deep_invariants,
         record_timeline=record_timeline,
+        signal_noise=signal_noise,
     )

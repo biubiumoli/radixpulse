@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+node_modules/
+raw_frames/
+qc-screens/
+traces/
+.wrangler/
+.pytest_cache/
+*.tmp
+_audit_pack/

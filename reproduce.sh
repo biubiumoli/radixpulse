@@ -9,20 +9,23 @@ cd "${ROOT_DIR}"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
-echo "[1/3] Generating deterministic JSONL traces (seed=2027)..."
+echo "[1/4] Generating deterministic JSONL traces (seed=2027)..."
 "${PYTHON_BIN}" -B -m radixpulse.cli generate-traces --output-dir traces --seed 2027
 
-echo "[2/3] Running full 60-run benchmark suite with per-step invariant checks..."
+echo "[2/4] Running full 78-run benchmark (60 primary + 5 Mooncake schema + 3 paired hooks-off + 10 imperfect-signal) with per-step invariants..."
 "${PYTHON_BIN}" -B -m radixpulse.cli benchmark --output-dir results --seed 2027 --verify-invariants
 
+echo "[3/4] Verifying Mooncake FAST'25 JSONL schema auto-detection self-roundtrip replay..."
+"${PYTHON_BIN}" -B -m radixpulse.cli replay --format auto --trace results/mooncake_compat_sample.jsonl --policy PhaseGuard-KV --verify-invariants >/dev/null
+
 if "${PYTHON_BIN}" -c "import pytest" 2>/dev/null; then
-  echo "[3/3] Running pytest verification suite..."
-  "${PYTHON_BIN}" -B -m pytest -v
+  echo "[4/4] Running pytest verification suite (91 tests)..."
+  "${PYTHON_BIN}" -B -m pytest -ra tests/test_radixpulse.py
 elif [ -x ".venv/bin/pytest" ]; then
-  echo "[3/3] Running pytest verification suite (.venv)..."
-  .venv/bin/pytest -v
+  echo "[4/4] Running pytest verification suite (.venv, 91 tests)..."
+  .venv/bin/pytest -ra tests/test_radixpulse.py
 else
-  echo '[3/3] pytest not installed in PATH; install pytest (`pip install pytest`) to run unit tests.'
+  echo '[4/4] pytest not installed in PATH; install pytest (`pip install pytest`) to run unit tests.'
 fi
 
 echo "Done. Verified artifacts written to ${ROOT_DIR}/results/"

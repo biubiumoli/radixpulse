@@ -19,6 +19,19 @@ BLOCK_SIZE_TOKENS = 16
 MAX_SAFE_REQUEST_BLOCKS = 496  # 7,936 tokens (<= 8,192 tokens = 2 GiB, fits cleanly even at 4 GiB L1)
 
 
+def _nominal_step_ms(prompt_blocks: int, output_blocks: int) -> float:
+    """Nominal physical single-step prefill + incremental decode duration (12k tok/s prefill, 12 ms/tok decode).
+
+    Ensures a session never emits TOOL_CALL_EMIT, SUBAGENT_FANOUT, BRANCH_PRUNED, SESSION_COMPLETE,
+    or its own next turn before its preceding LLM_STEP finishes generating output KV blocks.
+    """
+    prompt_toks = prompt_blocks * BLOCK_SIZE_TOKENS
+    out_toks = output_blocks * BLOCK_SIZE_TOKENS
+    prefill_ms = (prompt_toks / 12_000.0) * 1000.0
+    decode_ms = 12.0 + max(0, out_toks - 1) * 12.0
+    return prefill_ms + decode_ms
+
+
 def _make_blocks(prefix: str, count: int, start_idx: int = 0) -> list[str]:
     return [f"{prefix}_b{i:04d}" for i in range(start_idx, start_idx + count)]
 
@@ -90,17 +103,17 @@ def generate_multi_turn_tool_loop(seed: int = 2027) -> list[TraceEvent]:
 
     sys_coding = _make_blocks("sys_coding_v1", 64)  # 1,024 tokens shared system prompt
 
-    # 24 concurrent/staggered SWE-agent sessions (6-9 turns each) overlapping tightly
+    # 24 concurrent/staggered SWE-agent sessions (6-9 turns each) overlapping realistically over 8 GiB HBM
     num_sessions = 24
     for s_idx in range(num_sessions):
         sid = f"swe_{s_idx:03d}"
-        t = rng.uniform(0.0, 5_500.0)
+        t = rng.uniform(0.0, 16_000.0)
         num_turns = rng.randint(6, 9)
-        task_init = _make_blocks(f"{sid}_task", rng.randint(24, 40))
+        task_init = _make_blocks(f"{sid}_task", rng.randint(28, 44))
         history: list[str] = list(sys_coding) + task_init
 
         for turn in range(num_turns):
-            out_blocks_n = rng.randint(14, 22)
+            out_blocks_n = rng.randint(2, 4)  # 32-64 tokens: realistic structured tool-call emission
             if len(history) + out_blocks_n > MAX_SAFE_REQUEST_BLOCKS:
                 break
             out_blocks = _make_blocks(f"{sid}_t{turn:02d}_out", out_blocks_n)
@@ -120,10 +133,11 @@ def generate_multi_turn_tool_loop(seed: int = 2027) -> list[TraceEvent]:
                 block_ids=list(history),
                 output_block_ids=list(out_blocks),
             )
+            step_dur_ms = _nominal_step_ms(len(history) if turn == 0 else 54, len(out_blocks))
             history = history + out_blocks
 
-            t_after_llm = t + rng.uniform(80.0, 170.0)
-            is_last_turn = turn == num_turns - 1 or (len(history) + 52 > MAX_SAFE_REQUEST_BLOCKS)
+            t_after_llm = t + step_dur_ms + rng.uniform(30.0, 90.0)
+            is_last_turn = turn == num_turns - 1 or (len(history) + 60 > MAX_SAFE_REQUEST_BLOCKS)
             if not is_last_turn:
                 actual_wait = rng.uniform(700.0, 4200.0)
                 prior_wait = _noisy_tool_wait_prior(rng, actual_wait)
@@ -156,9 +170,9 @@ def generate_multi_turn_tool_loop(seed: int = 2027) -> list[TraceEvent]:
                     block_ids=list(history),
                     lead_time_ms=lead_ms,
                 )
-                obs_n = rng.randint(28, 44)
-                if len(history) + obs_n + 20 > MAX_SAFE_REQUEST_BLOCKS:
-                    obs_n = max(8, MAX_SAFE_REQUEST_BLOCKS - len(history) - 22)
+                obs_n = rng.randint(40, 56)  # 640-896 tokens: realistic compiler/test/file tool output
+                if len(history) + obs_n + 8 > MAX_SAFE_REQUEST_BLOCKS:
+                    obs_n = max(8, MAX_SAFE_REQUEST_BLOCKS - len(history) - 8)
                 history = history + _make_blocks(f"{sid}_t{turn:02d}_obs", obs_n)
                 t = t_prefetch + lead_ms
             else:
@@ -180,8 +194,8 @@ def generate_multi_turn_tool_loop(seed: int = 2027) -> list[TraceEvent]:
     for q_idx in range(210):
         qid = f"scan_{q_idx:03d}"
         t_q = rng.uniform(150.0, max_t * 0.97)
-        p_blocks = _make_blocks(f"{qid}_p", rng.randint(56, 84))  # 896-1,344 tok (~87-124 ms cold prefill)
-        o_blocks = _make_blocks(f"{qid}_o", rng.randint(12, 18))
+        p_blocks = _make_blocks(f"{qid}_p", rng.randint(68, 96))  # 1,088-1,536 tok
+        o_blocks = _make_blocks(f"{qid}_o", rng.randint(2, 3))  # 32-48 tok compact scan verdict
         _emit(
             raw,
             seq,
@@ -200,7 +214,7 @@ def generate_multi_turn_tool_loop(seed: int = 2027) -> list[TraceEvent]:
         _emit(
             raw,
             seq,
-            t_q + rng.uniform(60.0, 120.0),
+            t_q + _nominal_step_ms(len(p_blocks), len(o_blocks)) + rng.uniform(30.0, 80.0),
             event_type="SESSION_COMPLETE",
             regime=regime,
             session_id=qid,
@@ -224,13 +238,13 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
     num_trees = 14
     for tree_idx in range(num_trees):
         pid = f"tree_{tree_idx:02d}_parent"
-        # Overlapping bursts of 5-6 active trees across 0..9,500 ms
-        t_start = (tree_idx // 5) * 3200.0 + rng.uniform(0.0, 1100.0)
+        # Overlapping waves of 5 trees staggered causally across decode horizons
+        t_start = (tree_idx // 5) * 4_500.0 + rng.uniform(0.0, 2_000.0)
 
-        # Parent builds 3,328-4,864 token (208-304 block) dossier trunk across 2 ingest steps
-        dossier_p1 = _make_blocks(f"{pid}_dos1", rng.randint(80, 108))
+        # Parent builds 3,520-4,864 token (220-304 block) dossier trunk across 2 ingest steps
+        dossier_p1 = _make_blocks(f"{pid}_dos1", rng.randint(88, 116))
         p_prompt1 = list(sys_orch) + dossier_p1
-        p_out1 = _make_blocks(f"{pid}_plan1", 12)
+        p_out1 = _make_blocks(f"{pid}_plan1", 2)
         _emit(
             raw,
             seq,
@@ -247,10 +261,10 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
             output_block_ids=list(p_out1),
         )
 
-        t_p2 = t_start + rng.uniform(160.0, 280.0)
-        dossier_p2 = _make_blocks(f"{pid}_dos2", rng.randint(80, 112))
+        t_p2 = t_start + _nominal_step_ms(len(p_prompt1), len(p_out1)) + rng.uniform(40.0, 120.0)
+        dossier_p2 = _make_blocks(f"{pid}_dos2", rng.randint(88, 120))
         p_prompt2 = p_prompt1 + p_out1 + dossier_p2
-        p_out2 = _make_blocks(f"{pid}_plan2", 16)
+        p_out2 = _make_blocks(f"{pid}_plan2", 2)
         _emit(
             raw,
             seq,
@@ -267,9 +281,9 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
             output_block_ids=list(p_out2),
         )
 
-        trunk = p_prompt2 + p_out2  # 220-280 blocks (3,520-4,480 tokens)
+        trunk = p_prompt2 + p_out2  # 212-272 blocks (3,392-4,352 tokens)
         fanout_width = rng.randint(5, 7)
-        t_fanout = t_p2 + rng.uniform(110.0, 190.0)
+        t_fanout = t_p2 + _nominal_step_ms(len(dossier_p2), len(p_out2)) + rng.uniform(40.0, 100.0)
         _emit(
             raw,
             seq,
@@ -288,9 +302,9 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
         max_child_done = t_fanout
         for c_idx in range(fanout_width):
             cid = f"tree_{tree_idx:02d}_child_{c_idx:02d}"
-            t_c = t_fanout + rng.uniform(50.0, 2600.0)
-            c_task = _make_blocks(f"{cid}_task", rng.randint(44, 68))
-            c_out1 = _make_blocks(f"{cid}_out1", rng.randint(14, 20))
+            t_c = t_fanout + rng.uniform(50.0, 2400.0)
+            c_task = _make_blocks(f"{cid}_task", rng.randint(56, 80))
+            c_out1 = _make_blocks(f"{cid}_out1", rng.randint(1, 2))
             c_prompt1 = trunk + c_task
             _emit(
                 raw,
@@ -308,7 +322,7 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
                 output_block_ids=list(c_out1),
             )
             c_hist = c_prompt1 + c_out1
-            t_c_after1 = t_c + rng.uniform(80.0, 150.0)
+            t_c_after1 = t_c + _nominal_step_ms(len(c_task), len(c_out1)) + rng.uniform(30.0, 80.0)
 
             actual_wait = rng.uniform(600.0, 2200.0)
             _emit(
@@ -339,9 +353,9 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
                 block_ids=list(c_hist),
                 lead_time_ms=lead_ms,
             )
-            c_obs_n = min(rng.randint(24, 40), MAX_SAFE_REQUEST_BLOCKS - len(c_hist) - 18)
+            c_obs_n = min(rng.randint(36, 52), MAX_SAFE_REQUEST_BLOCKS - len(c_hist) - 6)
             c_prompt2 = c_hist + _make_blocks(f"{cid}_obs", max(8, c_obs_n))
-            c_out2 = _make_blocks(f"{cid}_out2", 16)
+            c_out2 = _make_blocks(f"{cid}_out2", 2)
             t_c2 = t_c_pf + lead_ms
             _emit(
                 raw,
@@ -358,7 +372,7 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
                 block_ids=list(c_prompt2),
                 output_block_ids=list(c_out2),
             )
-            t_c_done = t_c2 + rng.uniform(70.0, 130.0)
+            t_c_done = t_c2 + _nominal_step_ms(max(8, c_obs_n), len(c_out2)) + rng.uniform(30.0, 80.0)
             _emit(
                 raw,
                 seq,
@@ -375,9 +389,9 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
 
         # Parent synthesis turn reusing full parent trunk
         t_synth = max_child_done + rng.uniform(80.0, 220.0)
-        synth_obs = _make_blocks(f"{pid}_synth_in", rng.randint(36, 56))
+        synth_obs = _make_blocks(f"{pid}_synth_in", rng.randint(48, 68))
         synth_prompt = trunk + synth_obs
-        synth_out = _make_blocks(f"{pid}_synth_out", 20)
+        synth_out = _make_blocks(f"{pid}_synth_out", 3)
         _emit(
             raw,
             seq,
@@ -396,7 +410,7 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
         _emit(
             raw,
             seq,
-            t_synth + rng.uniform(90.0, 150.0),
+            t_synth + _nominal_step_ms(len(synth_obs), len(synth_out)) + rng.uniform(40.0, 90.0),
             event_type="SESSION_COMPLETE",
             regime=regime,
             session_id=pid,
@@ -406,12 +420,12 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
         )
 
     # Background single-turn cluster traffic adding realistic L1/L2 churn
-    max_t = max(item[0] for item in raw) if raw else 16_000.0
+    max_t = max(item[0] for item in raw) if raw else 32_000.0
     for q_idx in range(150):
         qid = f"bg_tree_q_{q_idx:03d}"
         t_q = rng.uniform(120.0, max_t * 0.97)
-        p_blocks = _make_blocks(f"{qid}_p", rng.randint(56, 84))
-        o_blocks = _make_blocks(f"{qid}_o", 16)
+        p_blocks = _make_blocks(f"{qid}_p", rng.randint(68, 96))
+        o_blocks = _make_blocks(f"{qid}_o", 2)
         _emit(
             raw,
             seq,
@@ -430,7 +444,7 @@ def generate_fanout_subagent_tree(seed: int = 2027) -> list[TraceEvent]:
         _emit(
             raw,
             seq,
-            t_q + rng.uniform(60.0, 110.0),
+            t_q + _nominal_step_ms(len(p_blocks), len(o_blocks)) + rng.uniform(30.0, 70.0),
             event_type="SESSION_COMPLETE",
             regime=regime,
             session_id=qid,
@@ -463,14 +477,14 @@ def generate_rag_shared_corpus(seed: int = 2027) -> list[TraceEvent]:
 
     for q_idx in range(num_queries):
         sid = f"rag_{q_idx:03d}"
-        t = q_idx * 95.0 + rng.uniform(0.0, 80.0)
+        t = q_idx * 180.0 + rng.uniform(0.0, 110.0)
 
         if is_cold_flags[q_idx]:
-            # Cold tail scan: unique uncached doc (1,024-1,664 tok) + query
-            cold_doc = _make_blocks(f"{sid}_cold_doc", rng.randint(56, 88))
-            cold_q = _make_blocks(f"{sid}_q", rng.randint(16, 28))
+            # Cold tail scan: unique uncached doc (1,088-1,600 tok) + query
+            cold_doc = _make_blocks(f"{sid}_cold_doc", rng.randint(68, 100))
+            cold_q = _make_blocks(f"{sid}_q", rng.randint(18, 30))
             prompt = list(sys_rag) + cold_doc + cold_q
-            out = _make_blocks(f"{sid}_o", 16)
+            out = _make_blocks(f"{sid}_o", 3)
             _emit(
                 raw,
                 seq,
@@ -489,7 +503,7 @@ def generate_rag_shared_corpus(seed: int = 2027) -> list[TraceEvent]:
             _emit(
                 raw,
                 seq,
-                t + rng.uniform(70.0, 130.0),
+                t + _nominal_step_ms(len(prompt), len(out)) + rng.uniform(30.0, 80.0),
                 event_type="SESSION_COMPLETE",
                 regime=regime,
                 session_id=sid,
@@ -507,9 +521,9 @@ def generate_rag_shared_corpus(seed: int = 2027) -> list[TraceEvent]:
             doc_blocks = corpus_docs[d_idx]
             if len(prompt) + len(doc_blocks) + 64 <= MAX_SAFE_REQUEST_BLOCKS:
                 prompt.extend(doc_blocks)
-        user_q = _make_blocks(f"{sid}_u0", rng.randint(20, 32))
+        user_q = _make_blocks(f"{sid}_u0", rng.randint(24, 38))
         prompt.extend(user_q)
-        out0 = _make_blocks(f"{sid}_o0", rng.randint(12, 18))
+        out0 = _make_blocks(f"{sid}_o0", rng.randint(2, 4))
 
         _emit(
             raw,
@@ -527,7 +541,7 @@ def generate_rag_shared_corpus(seed: int = 2027) -> list[TraceEvent]:
             output_block_ids=list(out0),
         )
         hist = prompt + out0
-        t_after0 = t + rng.uniform(70.0, 140.0)
+        t_after0 = t + _nominal_step_ms(len(prompt), len(out0)) + rng.uniform(30.0, 80.0)
 
         # 45% of warm RAG queries perform a multi-turn follow-up after tool/citation check
         if rng.random() < 0.45 and len(hist) + 56 <= MAX_SAFE_REQUEST_BLOCKS:
@@ -560,8 +574,8 @@ def generate_rag_shared_corpus(seed: int = 2027) -> list[TraceEvent]:
                 block_ids=list(hist),
                 lead_time_ms=lead_ms,
             )
-            follow_prompt = hist + _make_blocks(f"{sid}_u1", rng.randint(20, 32))
-            out1 = _make_blocks(f"{sid}_o1", 16)
+            follow_prompt = hist + _make_blocks(f"{sid}_u1", rng.randint(26, 40))
+            out1 = _make_blocks(f"{sid}_o1", 3)
             t1 = t_pf + lead_ms
             _emit(
                 raw,
@@ -581,7 +595,7 @@ def generate_rag_shared_corpus(seed: int = 2027) -> list[TraceEvent]:
             _emit(
                 raw,
                 seq,
-                t1 + rng.uniform(60.0, 120.0),
+                t1 + _nominal_step_ms(40, len(out1)) + rng.uniform(30.0, 80.0),
                 event_type="SESSION_COMPLETE",
                 regime=regime,
                 session_id=sid,
@@ -607,8 +621,8 @@ def generate_rag_shared_corpus(seed: int = 2027) -> list[TraceEvent]:
     for q_idx in range(60):
         qid = f"rag_bg_{q_idx:03d}"
         t_q = rng.uniform(150.0, max_t * 0.96)
-        p_blocks = _make_blocks(f"{qid}_p", rng.randint(56, 84))
-        o_blocks = _make_blocks(f"{qid}_o", 12)
+        p_blocks = _make_blocks(f"{qid}_p", rng.randint(68, 96))
+        o_blocks = _make_blocks(f"{qid}_o", 2)
         _emit(
             raw,
             seq,
@@ -627,7 +641,7 @@ def generate_rag_shared_corpus(seed: int = 2027) -> list[TraceEvent]:
         _emit(
             raw,
             seq,
-            t_q + rng.uniform(60.0, 110.0),
+            t_q + _nominal_step_ms(len(p_blocks), len(o_blocks)) + rng.uniform(30.0, 70.0),
             event_type="SESSION_COMPLETE",
             regime=regime,
             session_id=qid,
@@ -651,12 +665,12 @@ def generate_speculative_branch_prune(seed: int = 2027) -> list[TraceEvent]:
     num_tasks = 18
     for task_idx in range(num_tasks):
         sid = f"tot_{task_idx:02d}"
-        # Overlapping waves of 6 concurrent tasks across 0..10,000 ms
-        t_start = (task_idx // 6) * 3400.0 + rng.uniform(0.0, 950.0)
+        # Overlapping waves of 6 concurrent tasks staggered causally across decode horizons
+        t_start = (task_idx // 6) * 4_800.0 + rng.uniform(0.0, 2_200.0)
 
         # Build shared 2,560-3,584 token (160-224 block) problem trunk in 2 turns
-        trunk_p1 = list(sys_tot) + _make_blocks(f"{sid}_prob1", rng.randint(68, 92))
-        trunk_o1 = _make_blocks(f"{sid}_tr_o1", 12)
+        trunk_p1 = list(sys_tot) + _make_blocks(f"{sid}_prob1", rng.randint(76, 100))
+        trunk_o1 = _make_blocks(f"{sid}_tr_o1", 2)
         _emit(
             raw,
             seq,
@@ -673,9 +687,9 @@ def generate_speculative_branch_prune(seed: int = 2027) -> list[TraceEvent]:
             output_block_ids=list(trunk_o1),
         )
 
-        t_tr2 = t_start + rng.uniform(130.0, 210.0)
-        trunk_p2 = trunk_p1 + trunk_o1 + _make_blocks(f"{sid}_prob2", rng.randint(60, 88))
-        trunk_o2 = _make_blocks(f"{sid}_tr_o2", 16)
+        t_tr2 = t_start + _nominal_step_ms(len(trunk_p1), len(trunk_o1)) + rng.uniform(40.0, 100.0)
+        trunk_p2 = trunk_p1 + trunk_o1 + _make_blocks(f"{sid}_prob2", rng.randint(68, 96))
+        trunk_o2 = _make_blocks(f"{sid}_tr_o2", 2)
         _emit(
             raw,
             seq,
@@ -691,17 +705,18 @@ def generate_speculative_branch_prune(seed: int = 2027) -> list[TraceEvent]:
             block_ids=list(trunk_p2),
             output_block_ids=list(trunk_o2),
         )
-        trunk = trunk_p2 + trunk_o2  # 188-240 blocks
+        trunk = trunk_p2 + trunk_o2  # 180-232 blocks
+        t_tr2_done = t_tr2 + _nominal_step_ms(96, len(trunk_o2)) + rng.uniform(30.0, 80.0)
 
-        # Fork 5 speculative branches (each 64-96 blocks = 1,024-1,536 tokens + output)
+        # Fork 5 speculative branches (each 72-100 blocks = 1,152-1,600 tokens + output)
         branch_histories: dict[str, list[str]] = {}
         branch_end_times: dict[str, float] = {}
         for b_idx in range(5):
             bid = f"b{b_idx}"
-            t_b = t_tr2 + 130.0 + b_idx * rng.uniform(45.0, 85.0)
-            b_steps = _make_blocks(f"{sid}_{bid}_spec", rng.randint(60, 88))
+            t_b = t_tr2_done + b_idx * rng.uniform(45.0, 85.0)
+            b_steps = _make_blocks(f"{sid}_{bid}_spec", rng.randint(72, 100))
             b_prompt = trunk + b_steps
-            b_out = _make_blocks(f"{sid}_{bid}_out0", rng.randint(16, 24))
+            b_out = _make_blocks(f"{sid}_{bid}_out0", rng.randint(1, 2))
             _emit(
                 raw,
                 seq,
@@ -718,7 +733,7 @@ def generate_speculative_branch_prune(seed: int = 2027) -> list[TraceEvent]:
                 output_block_ids=list(b_out),
             )
             branch_histories[bid] = b_prompt + b_out
-            branch_end_times[bid] = t_b + rng.uniform(80.0, 140.0)
+            branch_end_times[bid] = t_b + _nominal_step_ms(len(b_steps), len(b_out)) + rng.uniform(30.0, 80.0)
 
         # Verifier scores all 5 branches and prunes 3 or 4 losing branches causally
         t_verify = max(branch_end_times.values()) + rng.uniform(60.0, 140.0)
@@ -778,11 +793,11 @@ def generate_speculative_branch_prune(seed: int = 2027) -> list[TraceEvent]:
                     block_ids=list(b_hist),
                     lead_time_ms=lead_ms,
                 )
-                add_n = min(rng.randint(24, 36), MAX_SAFE_REQUEST_BLOCKS - len(b_hist) - 18)
+                add_n = min(rng.randint(34, 48), MAX_SAFE_REQUEST_BLOCKS - len(b_hist) - 6)
                 if add_n < 4:
                     break
                 step_prompt = b_hist + _make_blocks(f"{sid}_{bid}_d{d_turn}_in", add_n)
-                step_out = _make_blocks(f"{sid}_{bid}_d{d_turn}_out", 16)
+                step_out = _make_blocks(f"{sid}_{bid}_d{d_turn}_out", 2)
                 t_step = t_pf + lead_ms
                 _emit(
                     raw,
@@ -800,7 +815,7 @@ def generate_speculative_branch_prune(seed: int = 2027) -> list[TraceEvent]:
                     output_block_ids=list(step_out),
                 )
                 b_hist = step_prompt + step_out
-                t_s = t_step + rng.uniform(80.0, 140.0)
+                t_s = t_step + _nominal_step_ms(add_n, len(step_out)) + rng.uniform(30.0, 80.0)
                 if t_s > max_surv_done:
                     max_surv_done = t_s
 
@@ -817,12 +832,12 @@ def generate_speculative_branch_prune(seed: int = 2027) -> list[TraceEvent]:
         )
 
     # Interleaved background single-turn queries adding realistic L1/L2 pressure
-    max_t = max(item[0] for item in raw) if raw else 16_000.0
+    max_t = max(item[0] for item in raw) if raw else 36_000.0
     for q_idx in range(130):
         qid = f"bg_tot_q_{q_idx:03d}"
         t_q = rng.uniform(120.0, max_t * 0.97)
-        p_blocks = _make_blocks(f"{qid}_p", rng.randint(56, 84))
-        o_blocks = _make_blocks(f"{qid}_o", 16)
+        p_blocks = _make_blocks(f"{qid}_p", rng.randint(68, 96))
+        o_blocks = _make_blocks(f"{qid}_o", 2)
         _emit(
             raw,
             seq,
@@ -841,7 +856,7 @@ def generate_speculative_branch_prune(seed: int = 2027) -> list[TraceEvent]:
         _emit(
             raw,
             seq,
-            t_q + rng.uniform(60.0, 110.0),
+            t_q + _nominal_step_ms(len(p_blocks), len(o_blocks)) + rng.uniform(30.0, 70.0),
             event_type="SESSION_COMPLETE",
             regime=regime,
             session_id=qid,
@@ -880,11 +895,11 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
     # 1. Multi-turn SWE tool-loop sessions: 10 sessions x 6-7 turns (~65 LLM_STEPs)
     for s_idx in range(10):
         sid = f"mix_swe_{s_idx:02d}"
-        t = _diurnal_arrival_ms(rng, 7_500.0)
+        t = _diurnal_arrival_ms(rng, 18_000.0)
         turns = rng.randint(6, 7)
-        hist = list(sys_coding) + _make_blocks(f"{sid}_task", rng.randint(24, 36))
+        hist = list(sys_coding) + _make_blocks(f"{sid}_task", rng.randint(28, 42))
         for turn in range(turns):
-            out = _make_blocks(f"{sid}_t{turn}_out", 16)
+            out = _make_blocks(f"{sid}_t{turn}_out", 3)
             if len(hist) + len(out) > MAX_SAFE_REQUEST_BLOCKS:
                 break
             _emit(
@@ -902,9 +917,10 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
                 block_ids=list(hist),
                 output_block_ids=list(out),
             )
+            step_dur = _nominal_step_ms(len(hist) if turn == 0 else 50, len(out))
             hist = hist + out
-            t_after = t + rng.uniform(75.0, 140.0)
-            if turn < turns - 1 and len(hist) + 52 <= MAX_SAFE_REQUEST_BLOCKS:
+            t_after = t + step_dur + rng.uniform(30.0, 80.0)
+            if turn < turns - 1 and len(hist) + 56 <= MAX_SAFE_REQUEST_BLOCKS:
                 actual_wait = rng.uniform(900.0, 3400.0)
                 _emit(
                     raw,
@@ -934,7 +950,7 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
                     block_ids=list(hist),
                     lead_time_ms=lead_ms,
                 )
-                hist = hist + _make_blocks(f"{sid}_t{turn}_obs", rng.randint(28, 38))
+                hist = hist + _make_blocks(f"{sid}_t{turn}_obs", rng.randint(40, 50))
                 t = t_pf + lead_ms
             else:
                 _emit(
@@ -953,9 +969,9 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
     # 2. Fanout subagent trees: 6 trees x (2 parent build + 5 children + 1 synthesis = 48 LLM_STEPs)
     for tr_idx in range(6):
         pid = f"mix_tree_{tr_idx:02d}_parent"
-        t_start = _diurnal_arrival_ms(rng, 10_000.0)
-        p_prompt1 = list(sys_orch) + _make_blocks(f"{pid}_dos1", rng.randint(76, 96))
-        p_out1 = _make_blocks(f"{pid}_p1", 12)
+        t_start = _diurnal_arrival_ms(rng, 26_000.0)
+        p_prompt1 = list(sys_orch) + _make_blocks(f"{pid}_dos1", rng.randint(84, 104))
+        p_out1 = _make_blocks(f"{pid}_p1", 3)
         _emit(
             raw,
             seq,
@@ -971,9 +987,9 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
             block_ids=list(p_prompt1),
             output_block_ids=list(p_out1),
         )
-        t_p2 = t_start + 170.0
-        p_prompt2 = p_prompt1 + p_out1 + _make_blocks(f"{pid}_dos2", rng.randint(76, 100))
-        p_out2 = _make_blocks(f"{pid}_p2", 16)
+        t_p2 = t_start + _nominal_step_ms(len(p_prompt1), len(p_out1)) + 45.0
+        p_prompt2 = p_prompt1 + p_out1 + _make_blocks(f"{pid}_dos2", rng.randint(84, 108))
+        p_out2 = _make_blocks(f"{pid}_p2", 4)
         _emit(
             raw,
             seq,
@@ -991,7 +1007,7 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
         )
         trunk = p_prompt2 + p_out2
         fanout_w = 5
-        t_fo = t_p2 + rng.uniform(90.0, 150.0)
+        t_fo = t_p2 + _nominal_step_ms(108, len(p_out2)) + rng.uniform(35.0, 85.0)
         _emit(
             raw,
             seq,
@@ -1009,8 +1025,8 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
         for c_idx in range(fanout_w):
             cid = f"mix_tree_{tr_idx:02d}_c{c_idx}"
             t_c = t_fo + rng.uniform(40.0, 2200.0)
-            c_prompt = trunk + _make_blocks(f"{cid}_task", rng.randint(44, 68))
-            c_out = _make_blocks(f"{cid}_out", 16)
+            c_prompt = trunk + _make_blocks(f"{cid}_task", rng.randint(56, 80))
+            c_out = _make_blocks(f"{cid}_out", 2)
             _emit(
                 raw,
                 seq,
@@ -1026,7 +1042,7 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
                 block_ids=list(c_prompt),
                 output_block_ids=list(c_out),
             )
-            t_done = t_c + rng.uniform(80.0, 140.0)
+            t_done = t_c + _nominal_step_ms(80, len(c_out)) + rng.uniform(35.0, 80.0)
             _emit(
                 raw,
                 seq,
@@ -1041,8 +1057,8 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
             if t_done > max_c_done:
                 max_c_done = t_done
         t_sy = max_c_done + rng.uniform(70.0, 160.0)
-        sy_prompt = trunk + _make_blocks(f"{pid}_sy_in", 44)
-        sy_out = _make_blocks(f"{pid}_sy_out", 16)
+        sy_prompt = trunk + _make_blocks(f"{pid}_sy_in", 56)
+        sy_out = _make_blocks(f"{pid}_sy_out", 4)
         _emit(
             raw,
             seq,
@@ -1061,7 +1077,7 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
         _emit(
             raw,
             seq,
-            t_sy + 110.0,
+            t_sy + _nominal_step_ms(56, len(sy_out)) + 45.0,
             event_type="SESSION_COMPLETE",
             regime=regime,
             session_id=pid,
@@ -1073,9 +1089,9 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
     # 3. Speculative branch-prune tasks: 7 tasks (~63 LLM_STEPs)
     for t_idx in range(7):
         sid = f"mix_tot_{t_idx:02d}"
-        t_start = _diurnal_arrival_ms(rng, 10_000.0)
-        tr_p1 = list(sys_tot) + _make_blocks(f"{sid}_p1", rng.randint(68, 88))
-        tr_o1 = _make_blocks(f"{sid}_o1", 12)
+        t_start = _diurnal_arrival_ms(rng, 26_000.0)
+        tr_p1 = list(sys_tot) + _make_blocks(f"{sid}_p1", rng.randint(76, 96))
+        tr_o1 = _make_blocks(f"{sid}_o1", 3)
         _emit(
             raw,
             seq,
@@ -1091,9 +1107,9 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
             block_ids=list(tr_p1),
             output_block_ids=list(tr_o1),
         )
-        t_tr2 = t_start + 150.0
-        tr_p2 = tr_p1 + tr_o1 + _make_blocks(f"{sid}_p2", rng.randint(64, 84))
-        tr_o2 = _make_blocks(f"{sid}_o2", 16)
+        t_tr2 = t_start + _nominal_step_ms(len(tr_p1), len(tr_o1)) + 45.0
+        tr_p2 = tr_p1 + tr_o1 + _make_blocks(f"{sid}_p2", rng.randint(72, 92))
+        tr_o2 = _make_blocks(f"{sid}_o2", 4)
         _emit(
             raw,
             seq,
@@ -1110,13 +1126,14 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
             output_block_ids=list(tr_o2),
         )
         trunk = tr_p2 + tr_o2
+        t_tr2_done = t_tr2 + _nominal_step_ms(92, len(tr_o2)) + 45.0
         b_hist_map: dict[str, list[str]] = {}
         b_done_map: dict[str, float] = {}
         for b_idx in range(5):
             bid = f"b{b_idx}"
-            t_b = t_tr2 + 120.0 + b_idx * rng.uniform(45.0, 80.0)
-            b_prompt = trunk + _make_blocks(f"{sid}_{bid}_spec", rng.randint(56, 84))
-            b_out = _make_blocks(f"{sid}_{bid}_out0", 16)
+            t_b = t_tr2_done + b_idx * rng.uniform(45.0, 80.0)
+            b_prompt = trunk + _make_blocks(f"{sid}_{bid}_spec", rng.randint(68, 96))
+            b_out = _make_blocks(f"{sid}_{bid}_out0", 2)
             _emit(
                 raw,
                 seq,
@@ -1133,7 +1150,7 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
                 output_block_ids=list(b_out),
             )
             b_hist_map[bid] = b_prompt + b_out
-            b_done_map[bid] = t_b + 100.0
+            b_done_map[bid] = t_b + _nominal_step_ms(96, len(b_out)) + 45.0
 
         t_ver = max(b_done_map.values()) + 75.0
         bids = [f"b{i}" for i in range(5)]
@@ -1184,8 +1201,8 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
                 block_ids=list(s_hist),
                 lead_time_ms=lead_ms,
             )
-            step_p = s_hist + _make_blocks(f"{sid}_{surv}_d{d_turn}", 32)
-            step_o = _make_blocks(f"{sid}_{surv}_o{d_turn}", 16)
+            step_p = s_hist + _make_blocks(f"{sid}_{surv}_d{d_turn}", 44)
+            step_o = _make_blocks(f"{sid}_{surv}_o{d_turn}", 3)
             t_st = t_pf + lead_ms
             _emit(
                 raw,
@@ -1203,7 +1220,7 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
                 output_block_ids=list(step_o),
             )
             s_hist = step_p + step_o
-            t_s = t_st + 100.0
+            t_s = t_st + _nominal_step_ms(44, len(step_o)) + 45.0
         _emit(
             raw,
             seq,
@@ -1219,14 +1236,14 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
     # 4. Warm Zipf RAG queries: 42 queries (~58 LLM_STEPs with follow-ups)
     for r_idx in range(42):
         sid = f"mix_rag_{r_idx:02d}"
-        t = _diurnal_arrival_ms(rng, 16_000.0)
+        t = _diurnal_arrival_ms(rng, 36_000.0)
         ndocs = rng.choices([1, 2], weights=[0.55, 0.45], k=1)[0]
         doc_ids = sorted(_sample_zipf_indices(rng, zipf_w, ndocs))
         prompt = list(sys_rag)
         for d in doc_ids:
             prompt.extend(corpus_docs[d])
-        prompt.extend(_make_blocks(f"{sid}_q0", rng.randint(18, 28)))
-        out0 = _make_blocks(f"{sid}_o0", 16)
+        prompt.extend(_make_blocks(f"{sid}_q0", rng.randint(22, 34)))
+        out0 = _make_blocks(f"{sid}_o0", 3)
         _emit(
             raw,
             seq,
@@ -1243,7 +1260,7 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
             output_block_ids=list(out0),
         )
         hist = prompt + out0
-        t_after = t + 95.0
+        t_after = t + _nominal_step_ms(len(prompt), len(out0)) + 45.0
         if rng.random() < 0.40 and len(hist) + 52 <= MAX_SAFE_REQUEST_BLOCKS:
             actual_wait = rng.uniform(600.0, 1900.0)
             _emit(
@@ -1274,8 +1291,8 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
                 block_ids=list(hist),
                 lead_time_ms=lead_ms,
             )
-            fp = hist + _make_blocks(f"{sid}_q1", 24)
-            fo = _make_blocks(f"{sid}_o1", 16)
+            fp = hist + _make_blocks(f"{sid}_q1", 32)
+            fo = _make_blocks(f"{sid}_o1", 3)
             t1 = t_pf + lead_ms
             _emit(
                 raw,
@@ -1295,7 +1312,7 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
             _emit(
                 raw,
                 seq,
-                t1 + 85.0,
+                t1 + _nominal_step_ms(32, len(fo)) + 45.0,
                 event_type="SESSION_COMPLETE",
                 regime=regime,
                 session_id=sid,
@@ -1319,9 +1336,9 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
     # 5. Single-turn cold queries (~18% of ~285 LLM_STEPs: 54 queries)
     for c_idx in range(54):
         sid = f"mix_cold_{c_idx:02d}"
-        t = _diurnal_arrival_ms(rng, 16_500.0)
-        p_blocks = _make_blocks(f"{sid}_p", rng.randint(56, 84))
-        o_blocks = _make_blocks(f"{sid}_o", 16)
+        t = _diurnal_arrival_ms(rng, 37_000.0)
+        p_blocks = _make_blocks(f"{sid}_p", rng.randint(68, 96))
+        o_blocks = _make_blocks(f"{sid}_o", 2)
         _emit(
             raw,
             seq,
@@ -1340,7 +1357,7 @@ def generate_mixed_production_diurnal(seed: int = 2027) -> list[TraceEvent]:
         _emit(
             raw,
             seq,
-            t + rng.uniform(60.0, 110.0),
+            t + _nominal_step_ms(len(p_blocks), len(o_blocks)) + rng.uniform(30.0, 70.0),
             event_type="SESSION_COMPLETE",
             regime=regime,
             session_id=sid,

@@ -8,18 +8,26 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
 
+from .adapters import export_mooncake_jsonl, load_mooncake_jsonl_with_metadata
 from .policies import POLICY_NAMES
 from .schema import (
     GIB,
     PATHOLOGICAL_REGIME,
     PRODUCTION_REGIMES,
     HardwareConfig,
+    SignalNoiseConfig,
     TraceEvent,
 )
-from .simulator import SimulationResult, TimelineFrame, simulate_trace
+from .simulator import (
+    KVCacheSimulator,
+    SimulationResult,
+    TimelineFrame,
+    apply_signal_imperfections,
+    simulate_trace,
+)
 from .traces import generate_all_traces
 
-REPLAY_POLICIES: tuple[str, ...] = ("LRU", "RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV")
+REPLAY_POLICIES: tuple[str, ...] = ("FIFO", "LRU", "RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV")
 SWEEP_L1_GIB_VALUES: tuple[int, ...] = (4, 8, 16, 32)
 SWEEP_REGIME: str = "mixed_production_diurnal"
 
@@ -45,6 +53,7 @@ CSV_FIELDS: tuple[str, ...] = (
     "l2_write_gib",
     "l3_read_gib",
     "l3_write_gib",
+    "l3_clean_relink_gib",
     "l3_read_amplification",
     "prefetch_gib",
     "wasted_prefetch_gib",
@@ -154,41 +163,77 @@ def _build_headline_comparisons(ablation_rows: Sequence[dict[str, Any]]) -> dict
     return comparisons
 
 
+IMPERFECT_CSV_FIELDS: tuple[str, ...] = (
+    "scenario",
+    "regime",
+    "label",
+    "policy",
+    "tool_emit_delay_ms",
+    "branch_pruned_drop_prob",
+    "prefetch_hint_delay_ms",
+    "prefetch_hint_drop_prob",
+    "global_hook_drop_prob",
+    "l1_hit_rate",
+    "ttft_mean_ms",
+    "ttft_p95_ms",
+    "ttft_p99_ms",
+    "ideal_ttft_p95_ms",
+    "radix_lru_ttft_p95_ms",
+    "p95_reduction_vs_radix_lru_pct",
+    "p95_gain_retention_pct",
+    "l3_read_gib",
+    "l3_write_gib",
+    "shed_gib",
+    "prefetch_gib",
+    "prefetch_waste_rate",
+)
+
+
+def _write_imperfect_csv(rows: Sequence[dict[str, Any]], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=IMPERFECT_CSV_FIELDS)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({field: row[field] for field in IMPERFECT_CSV_FIELDS})
+
+
 def _render_markdown_tables(
     ablation_rows: Sequence[dict[str, Any]],
     sweep_rows: Sequence[dict[str, Any]],
     sanity_rows: Sequence[dict[str, Any]],
+    imperfect_rows: Sequence[dict[str, Any]],
     config: HardwareConfig,
     seed: int,
 ) -> str:
     lines: list[str] = [
         "# RadixPulse Benchmark Results",
         "",
-        f"Deterministic replay seed: `{seed}`. Default hardware profile: "
+        f"Deterministic replay seed: `{seed}`. Assumed baseline calibration hardware profile (uncalibrated to physical GPU hardware): "
         f"`L1 = {config.l1_hbm_capacity_bytes // GIB} GiB` HBM, "
-        f"`L2 = {config.l2_dram_capacity_bytes // GIB} GiB` DRAM (`{config.l2_pcie_bw_bytes_per_s / 1e9:.0f} GB/s` PCIe), "
-        f"`L3 = {config.l3_ssd_capacity_bytes // GIB} GiB` NVMe (`{config.l3_nvme_bw_bytes_per_s / 1e9:.0f} GB/s`), "
+        f"`L2 = {config.l2_dram_capacity_bytes // GIB} GiB` DRAM (`{config.l2_pcie_bw_bytes_per_s / 1e9:.0f} GB/s` full-duplex PCIe H2D/D2H), "
+        f"`L3 = {config.l3_ssd_capacity_bytes // GIB} GiB` NVMe (`{config.l3_nvme_bw_bytes_per_s / 1e9:.0f} GB/s` shared R/W + 2-hop PCIe H2D reload; immutable `resident_in_l3` clean-block writeback skip), "
         f"Qwen2.5-32B BF16 KV (`{config.kv_bytes_per_block // (1024**2)} MiB/block`, `{config.block_size_tokens}` tokens/block).",
         "",
-        "## Primary 30-Run Ablation (5 Production Regimes x 6 Policies)",
+        "## Primary 30-Run Ablation (5 Production Regimes x 6 Policies, L1 = 8 GiB Capacity-Wall Slice)",
         "",
-        "| Regime | Policy | L1 Hit % | L2 Hit % | L3 Hit % | Recomp % | TTFT Mean (ms) | TTFT P95 (ms) | L3 Read (GiB) | L3 Read Amp | Shed (GiB) | Prefetch (GiB) |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Regime | Policy | L1 Hit % | L2 Hit % | L3 Hit % | Recomp % | TTFT Mean (ms) | TTFT P95 (ms) | L3 Read (GiB) | L3 Write (GiB) | Clean Relink (GiB) | Shed (GiB) | Prefetch (GiB) |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for r in ablation_rows:
         lines.append(
             f"| `{r['regime']}` | `{r['policy']}` | {r['l1_hit_rate']*100:.2f}% | "
             f"{r['l2_hit_rate']*100:.2f}% | {r['l3_hit_rate']*100:.2f}% | {r['recompute_rate']*100:.2f}% | "
             f"{r['ttft_mean_ms']:.2f} | {r['ttft_p95_ms']:.2f} | {r['l3_read_gib']:.3f} | "
-            f"{r['l3_read_amplification']:.3f} | {r['shed_gib']:.3f} | {r['prefetch_gib']:.3f} |"
+            f"{r['l3_write_gib']:.3f} | {r['l3_clean_relink_gib']:.3f} | {r['shed_gib']:.3f} | {r['prefetch_gib']:.3f} |"
         )
 
     lines.extend(
         [
             "",
-            f"## 24-Run L1 Capacity Sweep (`{SWEEP_REGIME}`, L1 = 4 / 8 / 16 / 32 GiB)",
+            f"## 24-Run L1 Capacity Sweep (`{SWEEP_REGIME}`, L1 = 4 / 8 / 16 / 32 GiB Full Boundary Curve)",
             "",
-            "| L1 (GiB) | Policy | L1 Hit % | L2 Hit % | L3 Hit % | TTFT Mean (ms) | TTFT P95 (ms) | L3 Read (GiB) | L3 Read Amp |",
+            "| L1 (GiB) | Policy | L1 Hit % | L2 Hit % | L3 Hit % | TTFT Mean (ms) | TTFT P95 (ms) | L3 Read (GiB) | L3 Write (GiB) |",
             "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
@@ -197,7 +242,24 @@ def _render_markdown_tables(
             f"| {int(r['l1_gib'])} | `{r['policy']}` | {r['l1_hit_rate']*100:.2f}% | "
             f"{r['l2_hit_rate']*100:.2f}% | {r['l3_hit_rate']*100:.2f}% | "
             f"{r['ttft_mean_ms']:.2f} | {r['ttft_p95_ms']:.2f} | {r['l3_read_gib']:.3f} | "
-            f"{r['l3_read_amplification']:.3f} |"
+            f"{r['l3_write_gib']:.3f} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Imperfect / Delayed / Dropped Lifecycle Signal Robustness Ablation (`PhaseGuard-KV`)",
+            "",
+            "| Scenario | Regime | Signal Degradation | L1 Hit % | TTFT P95 (ms) | Ideal P95 (ms) | RadixLRU P95 (ms) | P95 vs RadixLRU | P95 Gain Retention | L3 Read (GiB) | Shed (GiB) |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for r in imperfect_rows:
+        lines.append(
+            f"| `{r['scenario']}` | `{r['regime']}` | {r['label']} | {r['l1_hit_rate']*100:.2f}% | "
+            f"{r['ttft_p95_ms']:.2f} | {r['ideal_ttft_p95_ms']:.2f} | {r['radix_lru_ttft_p95_ms']:.2f} | "
+            f"-{r['p95_reduction_vs_radix_lru_pct']:.2f}% | {r['p95_gain_retention_pct']:.2f}% | "
+            f"{r['l3_read_gib']:.3f} | {r['shed_gib']:.3f} |"
         )
 
     lines.extend(
@@ -235,6 +297,7 @@ def run_benchmark_suite(
 
     # 1. 30-run primary ablation (5 production regimes x 6 policies) + Web UI replay snapshots
     ablation_rows: list[dict[str, Any]] = []
+    nvme_offered_table: list[dict[str, Any]] = []
     replay_snapshots: dict[str, Any] = {
         "seed": seed,
         "hardware_config": cfg.to_dict(),
@@ -244,21 +307,38 @@ def run_benchmark_suite(
 
     for regime in PRODUCTION_REGIMES:
         events = traces[regime]
-        sample_indices = _select_synchronized_sample_indices(events, max_frames=120)
+        trace_dur_s = max(1e-6, (events[-1].timestamp_ms - events[0].timestamp_ms) / 1000.0) if len(events) >= 2 else 1.0
+        sample_indices = _select_synchronized_sample_indices(events, max_frames=150)
         regime_timelines: dict[str, list[dict[str, Any]]] = {}
         regime_summaries: dict[str, dict[str, Any]] = {}
 
         for policy_name in POLICY_NAMES:
             want_timeline = policy_name in REPLAY_POLICIES
-            res: SimulationResult = simulate_trace(
+            sim = KVCacheSimulator(config=cfg, policy=policy_name)
+            res: SimulationResult = sim.run(
                 events,
-                policy=policy_name,
-                config=cfg,
                 verify_invariants=verify_invariants,
                 record_timeline=want_timeline,
             )
             summary = res.summary_dict()
             ablation_rows.append(summary)
+
+            if policy_name in ("RadixLRU", "PhaseGuard-KV"):
+                total_nvme_bytes = res.l3_read_bytes + res.l3_write_bytes
+                rho_offered = total_nvme_bytes / (cfg.l3_nvme_bw_bytes_per_s * trace_dur_s)
+                nvme_offered_table.append(
+                    {
+                        "regime": regime,
+                        "policy": policy_name,
+                        "trace_duration_s": round(trace_dur_s, 3),
+                        "l3_read_gib": round(res.l3_read_gib, 3),
+                        "l3_write_gib": round(res.l3_write_gib, 3),
+                        "l3_clean_relink_gib": round(res.l3_clean_relink_gib, 3),
+                        "l3_total_gb_decimal": round(total_nvme_bytes / 1e9, 3),
+                        "nvme_offered_bw_ratio": round(rho_offered, 4),
+                        "end_nvme_backlog_ms": round(max(0.0, sim.nvme_bus_free_ms - events[-1].timestamp_ms), 2),
+                    }
+                )
 
             if want_timeline:
                 sampled_frames: list[TimelineFrame] = [res.timeline[i] for i in sample_indices]
@@ -303,24 +383,173 @@ def run_benchmark_suite(
 
     # Fail-closed sanity assertions on zero_sharing_random
     base_p95 = sanity_rows[0]["ttft_p95_ms"]
+    sanity_passed = True
     for row in sanity_rows:
         if row["l1_hit_rate"] != 0.0 or row["total_prefix_hit_rate"] != 0.0:
+            sanity_passed = False
             raise AssertionError(
                 f"Pathological zero-sharing failed for {row['policy']}: "
                 f"total_prefix_hit_rate={row['total_prefix_hit_rate']}"
             )
         if abs(row["ttft_p95_ms"] - base_p95) > 1e-6:
+            sanity_passed = False
             raise AssertionError(
                 f"Pathological zero-sharing TTFT P95 mismatch for {row['policy']}: "
                 f"{row['ttft_p95_ms']} vs {base_p95}"
             )
+
+    # 4. Mooncake FAST'25 / SGLang bench_serving open-format round-trip compatibility check
+    mooncake_sample_path = out_dir / "mooncake_compat_sample.jsonl"
+    export_mooncake_jsonl(traces[SWEEP_REGIME], mooncake_sample_path, chunk_tokens=512)
+    mooncake_events, mooncake_adapter_meta = load_mooncake_jsonl_with_metadata(
+        mooncake_sample_path, chunk_tokens=512, regime="mooncake_open_compat"
+    )
+    mooncake_compat_rows: list[dict[str, Any]] = []
+    for policy_name in ("FIFO", "LRU", "RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV"):
+        mres = simulate_trace(
+            mooncake_events,
+            policy=policy_name,
+            config=cfg,
+            verify_invariants=verify_invariants,
+            record_timeline=False,
+        )
+        mooncake_compat_rows.append(mres.summary_dict())
+
+    # 5. Controlled paired hooks-off ablation on exact same mixed_production_diurnal LLM_STEP trace
+    hooks_off_events = [e for e in traces[SWEEP_REGIME] if e.event_type == "LLM_STEP"]
+    paired_hooks_off_rows: list[dict[str, Any]] = []
+    for policy_name in ("RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV"):
+        hres = simulate_trace(
+            hooks_off_events,
+            policy=policy_name,
+            config=cfg,
+            verify_invariants=verify_invariants,
+            record_timeline=False,
+        )
+        hsum = hres.summary_dict()
+        hsum["hooks_enabled"] = False
+        paired_hooks_off_rows.append(hsum)
+
+    # 6. Imperfect / Delayed / Dropped Lifecycle Signal Robustness Ablation
+    ablation_lookup: dict[tuple[str, str], dict[str, Any]] = {
+        (row["regime"], row["policy"]): row for row in ablation_rows
+    }
+    imperfect_specs: list[tuple[str, str, str, SignalNoiseConfig]] = [
+        (
+            "tool_emit_delay_150ms",
+            SWEEP_REGIME,
+            "TOOL_CALL_EMIT +150ms delay",
+            SignalNoiseConfig(tool_emit_delay_ms=150.0, seed=seed),
+        ),
+        (
+            "tool_emit_delay_300ms",
+            SWEEP_REGIME,
+            "TOOL_CALL_EMIT +300ms delay",
+            SignalNoiseConfig(tool_emit_delay_ms=300.0, seed=seed),
+        ),
+        (
+            "branch_pruned_drop_20pct",
+            SWEEP_REGIME,
+            "BRANCH_PRUNED 20% drop",
+            SignalNoiseConfig(branch_pruned_drop_prob=0.20, seed=seed),
+        ),
+        (
+            "prefetch_delay_25ms",
+            SWEEP_REGIME,
+            "PREFETCH_HINT +25ms delay",
+            SignalNoiseConfig(prefetch_hint_delay_ms=25.0, seed=seed),
+        ),
+        (
+            "prefetch_drop_20pct",
+            SWEEP_REGIME,
+            "PREFETCH_HINT 20% drop",
+            SignalNoiseConfig(prefetch_hint_drop_prob=0.20, seed=seed),
+        ),
+        (
+            "combined_degraded_20pct",
+            SWEEP_REGIME,
+            "Combined (+150ms tool / +25ms PF / 20% all-hook drop)",
+            SignalNoiseConfig(
+                tool_emit_delay_ms=150.0,
+                prefetch_hint_delay_ms=25.0,
+                global_hook_drop_prob=0.20,
+                seed=seed,
+            ),
+        ),
+        (
+            "severe_hook_drop_50pct",
+            SWEEP_REGIME,
+            "Severe (+150ms tool / 50% all-hook drop)",
+            SignalNoiseConfig(
+                tool_emit_delay_ms=150.0,
+                global_hook_drop_prob=0.50,
+                seed=seed,
+            ),
+        ),
+        (
+            "extreme_hook_drop_70pct",
+            SWEEP_REGIME,
+            "Extreme (+300ms tool / 70% all-hook drop)",
+            SignalNoiseConfig(
+                tool_emit_delay_ms=300.0,
+                global_hook_drop_prob=0.70,
+                seed=seed,
+            ),
+        ),
+        (
+            "multi_turn_tool_emit_300ms",
+            "multi_turn_tool_loop",
+            "multi_turn TOOL_CALL_EMIT +300ms delay",
+            SignalNoiseConfig(tool_emit_delay_ms=300.0, seed=seed),
+        ),
+        (
+            "prune_branch_drop_20pct",
+            "speculative_branch_prune",
+            "prune BRANCH_PRUNED 20% drop",
+            SignalNoiseConfig(branch_pruned_drop_prob=0.20, seed=seed),
+        ),
+    ]
+    imperfect_signal_rows: list[dict[str, Any]] = []
+    for scen_id, reg_name, label, noise_cfg in imperfect_specs:
+        noisy_events, pert_stats = apply_signal_imperfections(traces[reg_name], noise_cfg)
+        nres = simulate_trace(
+            noisy_events,
+            policy="PhaseGuard-KV",
+            config=cfg,
+            verify_invariants=verify_invariants,
+            record_timeline=False,
+        )
+        nsum = nres.summary_dict()
+        ideal_p95 = ablation_lookup[(reg_name, "PhaseGuard-KV")]["ttft_p95_ms"]
+        radix_p95 = ablation_lookup[(reg_name, "RadixLRU")]["ttft_p95_ms"]
+        ideal_gain = radix_p95 - ideal_p95
+        deg_gain = radix_p95 - nsum["ttft_p95_ms"]
+        retention = round((deg_gain / ideal_gain) * 100.0, 2) if ideal_gain > 1e-9 else 100.0
+        nsum.update(
+            {
+                "scenario": scen_id,
+                "label": label,
+                "tool_emit_delay_ms": noise_cfg.tool_emit_delay_ms,
+                "branch_pruned_drop_prob": noise_cfg.branch_pruned_drop_prob,
+                "prefetch_hint_delay_ms": noise_cfg.prefetch_hint_delay_ms,
+                "prefetch_hint_drop_prob": noise_cfg.prefetch_hint_drop_prob,
+                "global_hook_drop_prob": noise_cfg.global_hook_drop_prob,
+                "ideal_ttft_p95_ms": round(ideal_p95, 6),
+                "radix_lru_ttft_p95_ms": round(radix_p95, 6),
+                "p95_delta_vs_ideal_ms": round(nsum["ttft_p95_ms"] - ideal_p95, 6),
+                "p95_reduction_vs_radix_lru_pct": round(-_pct_delta(nsum["ttft_p95_ms"], radix_p95), 2),
+                "p95_gain_retention_pct": retention,
+                "perturbation_stats": pert_stats,
+            }
+        )
+        imperfect_signal_rows.append(nsum)
 
     headline = _build_headline_comparisons(ablation_rows)
 
     summary_payload: dict[str, Any] = {
         "metadata": {
             "package": "radixpulse",
-            "version": "1.0.0",
+            "version": "2.1.0",
             "seed": seed,
             "total_runs": len(ablation_rows) + len(sweep_rows) + len(sanity_rows),
             "production_regimes": list(PRODUCTION_REGIMES),
@@ -328,12 +557,25 @@ def run_benchmark_suite(
             "sweep_regime": SWEEP_REGIME,
             "sweep_l1_gib": list(SWEEP_L1_GIB_VALUES),
             "pathological_regime": PATHOLOGICAL_REGIME,
+            "open_trace_formats": ["radixpulse_jsonl", "mooncake_fast25_jsonl", "vllm_burstgpt_csv"],
+            "zero_sharing_sanity_passed": sanity_passed,
+            "zero_sharing_p95_ms": round(base_p95, 6),
+            "zero_sharing_num_requests": len(zero_events),
+            "invariants_verified_all_runs": bool(verify_invariants),
+            "hardware_calibration_status": "assumed_baseline_parameters_uncalibrated_to_real_gpu",
+            "radix_lru_baseline_note": "Leaf-Priority Radix Attention approx.",
+            "mooncake_compat_note": "Mooncake FAST'25 JSONL Schema Compatible (Self-Roundtrip Verified; Real Cluster Calibration Planned for Phase 2)",
+            "mooncake_adapter_metadata": mooncake_adapter_meta.to_dict(),
         },
         "hardware_config": cfg.to_dict(),
         "headline_comparisons": headline,
+        "nvme_offered_bandwidth_table": nvme_offered_table,
         "ablation_30run": ablation_rows,
         "capacity_sweep_24run": sweep_rows,
         "zero_sharing_sanity_6run": sanity_rows,
+        "mooncake_open_compat_5run": mooncake_compat_rows,
+        "paired_hooks_off_ablation": paired_hooks_off_rows,
+        "imperfect_signal_ablation": imperfect_signal_rows,
     }
 
     (out_dir / "benchmark_summary.json").write_text(
@@ -341,8 +583,9 @@ def run_benchmark_suite(
     )
     _write_csv(ablation_rows, out_dir / "ablation_30run.csv")
     _write_csv(sweep_rows, out_dir / "capacity_sweep.csv")
+    _write_imperfect_csv(imperfect_signal_rows, out_dir / "imperfect_signal_ablation.csv")
     (out_dir / "BENCHMARK_TABLES.md").write_text(
-        _render_markdown_tables(ablation_rows, sweep_rows, sanity_rows, cfg, seed),
+        _render_markdown_tables(ablation_rows, sweep_rows, sanity_rows, imperfect_signal_rows, cfg, seed),
         encoding="utf-8",
     )
     (out_dir / "replay_snapshots.json").write_text(

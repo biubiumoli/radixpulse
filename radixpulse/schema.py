@@ -243,6 +243,65 @@ class HardwareConfig:
         return cls(**kwargs)
 
 
+@dataclass(frozen=True)
+class SignalNoiseConfig:
+    """Causal lifecycle-signal imperfection profile (delay / drop) for robustness evaluation."""
+
+    tool_emit_delay_ms: float = 0.0
+    branch_pruned_drop_prob: float = 0.0
+    prefetch_hint_delay_ms: float = 0.0
+    prefetch_hint_drop_prob: float = 0.0
+    global_hook_drop_prob: float = 0.0
+    seed: int = 2027
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "tool_emit_delay_ms",
+            validate_float("tool_emit_delay_ms", self.tool_emit_delay_ms, min_value=0.0),
+        )
+        bp = validate_float("branch_pruned_drop_prob", self.branch_pruned_drop_prob, min_value=0.0)
+        if bp > 1.0:
+            raise ValueError(f"branch_pruned_drop_prob must be <= 1.0, got {bp}")
+        object.__setattr__(self, "branch_pruned_drop_prob", bp)
+
+        object.__setattr__(
+            self,
+            "prefetch_hint_delay_ms",
+            validate_float("prefetch_hint_delay_ms", self.prefetch_hint_delay_ms, min_value=0.0),
+        )
+        pf = validate_float("prefetch_hint_drop_prob", self.prefetch_hint_drop_prob, min_value=0.0)
+        if pf > 1.0:
+            raise ValueError(f"prefetch_hint_drop_prob must be <= 1.0, got {pf}")
+        object.__setattr__(self, "prefetch_hint_drop_prob", pf)
+
+        gh = validate_float("global_hook_drop_prob", self.global_hook_drop_prob, min_value=0.0)
+        if gh > 1.0:
+            raise ValueError(f"global_hook_drop_prob must be <= 1.0, got {gh}")
+        object.__setattr__(self, "global_hook_drop_prob", gh)
+        validate_int("seed", self.seed, min_value=0)
+
+    @property
+    def is_ideal(self) -> bool:
+        return (
+            self.tool_emit_delay_ms == 0.0
+            and self.branch_pruned_drop_prob == 0.0
+            and self.prefetch_hint_delay_ms == 0.0
+            and self.prefetch_hint_drop_prob == 0.0
+            and self.global_hook_drop_prob == 0.0
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tool_emit_delay_ms": self.tool_emit_delay_ms,
+            "branch_pruned_drop_prob": self.branch_pruned_drop_prob,
+            "prefetch_hint_delay_ms": self.prefetch_hint_delay_ms,
+            "prefetch_hint_drop_prob": self.prefetch_hint_drop_prob,
+            "global_hook_drop_prob": self.global_hook_drop_prob,
+            "seed": self.seed,
+        }
+
+
 @dataclass
 class TraceEvent:
     """Single strictly causal agentic KV-cache workload event."""
