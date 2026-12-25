@@ -1,6 +1,6 @@
 # RadixPulse Technical Specification (`SPEC.md`)
 
-**Version**: 3.0.0 (Analytical Adaptive `PhaseGuard-KV v3` Eliminating Static Capacity/Duration Magic Constants, Cross-Model Generalization, Honest Side-Effect Attribution, Real NVIDIA A100-40GB Calibration & L3 Compute-vs-Fetch Crossover)  
+**Version**: 3.0.1 (Analytical Adaptive `PhaseGuard-KV v3` Eliminating Static Capacity/Duration Magic Constants, Cross-Model Generalization, Honest Side-Effect Attribution, Real NVIDIA A100-40GB Calibration & L3 Compute-vs-Fetch Crossover)  
 **License**: Apache-2.0  
 **Runtime Dependencies**: Python 3.11+ standard library only for the `radixpulse` package (`pytest` for unit tests; `playwright` optional for frontend verification scripts in `scripts/`).
 
@@ -13,8 +13,8 @@
 `schema.py` defines exact KV byte formulas across three distinct model profiles (`MODEL_PROFILES`) plus real A100-measured calibration (`results/hardware_profile_real_gpu.json`):
 
 1. **`qwen25_32b_bf16` (Default Analytical Baseline)**: `64L x 8 KV heads x 128d x 2B` = `262,144 B/tok` (`256 KiB/tok`, `4 MiB / 16-tok block`), `prefill = 12,000 tok/s`, `base_decode_step = 12.0 ms`, `L1` swept `4 / 8 / 16 / 32 GiB`, `L2 = 16 GiB` (`32 GB/s` Gen5 PCIe, `0.35 ms`), `L3 = 256 GiB` (`6 GB/s` NVMe, `1.80 ms`).
-2. **`qwen25_7b_bf16`**: `28L x 4 KV heads x 128d x 2B` = `57,344 B/tok` (`56 KiB/tok`, `896 KiB / 16-tok block`), iso-token wall `1.75 GiB` (`2,048` blocks).
-3. **`mla_light_kv_high_recompute`**: Compressed latent KV `16,384 B/tok` (`16 KiB/tok`, `256 KiB / 16-tok block`), higher prefill compute cost (`prefill = 6,000 tok/s`).
+2. **`qwen25_7b_bf16`**: `28L x 4 KV heads x 128d x 2B` = `57,344 B/tok` (`56 KiB/tok`, `896 KiB / 16-tok block`), analytical baseline `prefill = 26,000 tok/s`, `base_decode_step = 6.5 ms`, iso-token wall `1.75 GiB` (`2,048` blocks).
+3. **`mla_light_kv_high_recompute`**: MLA compressed latent KV `60L x 576 latent x 2B` = `69,120 B/tok` (`67.5 KiB/tok`, `1,080 KiB / 16-tok block`), `prefill = 16,000 tok/s`, `base_decode_step = 10.0 ms`, `prefill_recompute_multiplier = 1.65` (effective recompute rate `9,697 tok/s`), iso-token wall `2.11 GiB` (`2,048` blocks).
 4. **Real NVIDIA A100-40GB Measured Profile (`results/hardware_profile_real_gpu.json`)**: Measured on Vertex AI Spot `a2-highgpu-1g` (`Qwen/Qwen2.5-7B-Instruct` BF16, `vLLM 0.6.3.post1`, `150 GB pd-ssd`): PCIe H2D `12.34 GB/s` (`0.0175 ms`), D2H `13.18 GB/s` (`0.0110 ms`), `pd-ssd` seq read `0.331 GB/s` (`0.3276 ms` 4K p50), cold prefill `19,076.2 tok/s`, batch-1 decode ITL `25.56 ms`, in-process engine overhead `0.36 ms`, concurrent H2D DMA -> decode interference `+3.19%`.
 
 All trace generators in `traces.py` read `prefill_tokens_per_s`, `base_decode_step_ms`, and `block_size_tokens` directly from `HardwareConfig` (eliminating hardcoded `12,000` / `12.0 ms` timestamp coupling) and support `tool_wait_scale` (`0.2x` FastSearch, `1.0x` SWE, `3.0x` SlowHuman).
@@ -31,7 +31,7 @@ All numerical fields in `HardwareConfig`, `SignalNoiseConfig`, and `TraceEvent` 
   - L3 hits chain Hop 1 (`nvme`) -> Hop 2 (`pcie_h2d`) with unified per-block `ready_ms` barriers and incremental per-block decode readiness.
   - Every `demand_l2` / `demand_l3_hop2` transfer on `pcie_h2d` compares its actual start time against a counterfactual schedule excluding `"prefetch"` intervals to attribute exact `demand_stall_attributed_to_prefetch_ms`.
 - **Optional Chunked Prefill Overlap (`chunked_prefill_overlap: bool`)**: When enabled, models pipelined DMA/compute overlap (`max(kv_ready_wait_ms, prefill_ms)`) alongside the conservative serial default (`kv_ready_wait_ms + prefill_ms`).
-- **First-Principles L3 Compute-vs-Fetch Boundary**: L3 storage offloading is physically profitable iff `l3_bw > kv_bytes_per_token * prefill_tokens_per_s` (`1.094 GB/s` for 7B on A100, `3.146 GB/s` for 32B analytical, `0.098 GB/s` for MLA). Below this threshold (e.g., `0.331 GB/s` GCP `pd-ssd` for 7B), bypassing L3 (`l3_ssd_capacity_bytes = 0`) eliminates severe latency inversion (`34,155 -> 162.07 ms` `RadixLRU`, `10,661 -> 114.83 ms` `PhaseGuard-KV v3`).
+- **First-Principles L3 Compute-vs-Fetch Boundary**: L3 storage offloading is physically profitable iff `l3_bw > (kv_bytes_per_token * prefill_tokens_per_s) / prefill_recompute_multiplier` (`1.094 GB/s` for 7B on A100 [`1.0x`], `3.146 GB/s` for 32B analytical [`1.0x`], `0.670 GB/s` for MLA [`69,120 B/tok`, `16,000 tok/s`, `1.65x` recompute multiplier; `1.106 GB/s` before the `1.65x` multiplier]). Below this threshold (e.g., `0.331 GB/s` GCP `pd-ssd` for 7B), bypassing L3 (`l3_ssd_capacity_bytes = 0`) eliminates severe latency inversion (`34,155 -> 162.07 ms` `RadixLRU`, `10,661 -> 114.83 ms` `PhaseGuard-KV v3`).
 
 ## 4. Analytical Adaptive `PhaseGuard-KV v3` Policy (`policies.py`)
 
@@ -64,11 +64,17 @@ Every simulation run now exports:
 - `shed_reuse_recompute_bytes`: Bytes recomputed due to a pruned/shed block being requested again later (`0.000 GiB` across all verified runs).
 - `policy_diagnostics`: Online $\lambda_{L1}$, $\lambda_{\text{ref}}$, $Q_\rho$, EWMA L1 turnover, online prefetch waste rate, dynamic pin budget ratio, and per-block `saved_l2` / `saved_l3`.
 
-## 6. Reproducible Benchmark Suite (`199` Runs) & Verification Gate (`101` Tests)
+## 6. Reproducible Benchmark Suite (`199` Invocations / `174` Summary Records) & Verification Gate (`101` Tests)
 
-`python3 -m radixpulse.cli benchmark --output-dir results --seed 2027 --verify-invariants` executes:
-1. **78 Core Per-Step Verified Runs**: `30` primary ablation (`L1 = 8 GiB`) + `24` L1 capacity sweep (`4/8/16/32 GiB`) + `6` `zero_sharing_random` sanity + `5` Mooncake FAST'25 schema self-roundtrip + `3` paired `hooks-off` + `10` imperfect-signal robustness (`results/imperfect_signal_ablation.csv`).
-2. **10 Cross-Model & Cross-Agent Generalization Cells** (`32B`, `7B`, `MLA` × fast/medium/slow wait × `6 GB/s` vs `1.5 GB/s`).
-3. **81 Offline Pareto Grid Runs** (`3` regimes × `27` static `(pin_ratio, prefetch_ratio, pin_mult)` combinations proving adaptive `PhaseGuard-KV v3` stays within `+0.00 / +0.93 / +3.35 ms` of the best static oracle).
-4. **10 Chunked Prefill Overlap Runs** (`5` regimes × `RadixLRU` vs `PhaseGuard-KV v3`).
-5. **`pytest -ra tests/test_radixpulse.py` (`101 / 101 PASS`)**: Covers all 91 v2.1 physics/conservation/2-hop/imperfect-signal/adapter/CLI tests plus 10 new v3 first-principles tests (coupling-bug fix, zero-magic-constant dynamic pin budget, $\lambda_{L1}$ adaptation, Three-Gate deadline/backpressure rejection, pure read-only getters, `demand_stall_attributed_to_prefetch_ms`, `non_pinned_l1_hit_rate`, `shed_reuse_recompute_bytes`, chunked prefill overlap, and cross-model scaling).
+`python3 -m radixpulse.cli benchmark --output-dir results --seed 2027 --verify-invariants` executes **`199` simulation invocations** producing **`174` JSON summary records**:
+1. **78 Core Per-Step Verified Invocations (`78` records)**: `30` primary ablation (`L1 = 8 GiB`) + `24` L1 capacity sweep (`4/8/16/32 GiB`) + `6` `zero_sharing_random` sanity + `5` Mooncake FAST'25 schema self-roundtrip + `3` paired `hooks-off` + `10` imperfect-signal robustness (`results/imperfect_signal_ablation.csv`).
+2. **30 Cross-Model & Cross-Agent Generalization Invocations (`10` summary rows)**: `10` model/agent/storage cells × `3` policies (`RadixLRU`, `S3FIFO-Prefix`, `PhaseGuard-KV v3`) across `32B`, `7B`, and `MLA`.
+3. **81 Offline Pareto Grid Invocations (`81` grid records)**: `3` regimes × `27` static `(pin_ratio, prefetch_ratio, pin_mult)` combinations proving adaptive `PhaseGuard-KV v3` stays within `+0.00 / +0.93 / +3.35 ms` of the best static oracle.
+4. **10 Chunked Prefill Overlap Invocations (`5` comparison rows)**: `5` regimes × `2` policies (`RadixLRU` vs `PhaseGuard-KV v3`).
+5. **Verification Suite (`tests/test_radixpulse.py`, `101` Tests)**:
+   - Unit & per-step invariant suite: `pytest -ra -m "not slow" tests/test_radixpulse.py` (`100 / 100 PASS`, ~5 min).
+   - Full suite (incl. `@pytest.mark.slow` `test_cli_benchmark_end_to_end_and_output_schemas`): `pytest -ra tests/test_radixpulse.py` (`101 / 101 PASS`, ~11 min).
+6. **Out-of-the-Box Real A100 Calibration Reproduction**: `python3 scripts/calibrate_real_gpu.py --input results/raw/real_gpu_calibration_v4_raw.json`.
+
+### `v3.0.1` Specification Consistency Notes
+Aligned MLA profile documentation (`69,120 B/tok`, `67.5 KiB/tok`, `1,080 KiB/block`, `16,000 tok/s`, `1.65x` multiplier, `0.670 GB/s` L3 crossover) to `schema.py`, packaged raw A100 trace JSON under `results/raw/`, distinguished `199` simulation invocations from `174` JSON summary records, and registered the `@pytest.mark.slow` marker for the end-to-end CLI benchmark test.

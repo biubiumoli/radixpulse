@@ -1,4 +1,4 @@
-/* RadixPulse v3.0 — 60fps Live Dual-Engine Radix-Tree & 3-Tier KV-Cache Telemetry Console
+/* RadixPulse v3.0.1 — 60fps Live Dual-Engine Radix-Tree & 3-Tier KV-Cache Telemetry Console
  * Driven 100% by real deterministic benchmark_summary.json, replay_snapshots.json & real_gpu_calibration.json.
  * Implements RSI-012 deep-cloned immutable snapshots, strict finite-number guards,
  * unclipped physical readouts vs visual gauge scales, and modal Escape/Tab/Space isolation.
@@ -2379,7 +2379,7 @@
                 ? "Qwen2.5-32B BF16 (256 KiB/tok)"
                 : r.model_profile === "qwen25_7b_bf16"
                   ? "Qwen2.5-7B BF16 (56 KiB/tok)"
-                  : "MLA Light-KV (16 KiB/tok)";
+                  : "MLA Light-KV (67.5 KiB/tok)";
               return `
         <tr class="${isBig ? "row-pg" : ""}">
           <td class="col-policy">${shortModel}</td>

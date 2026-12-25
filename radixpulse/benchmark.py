@@ -751,7 +751,7 @@ def run_benchmark_suite(
     summary_payload: dict[str, Any] = {
         "metadata": {
             "package": "radixpulse",
-            "version": "3.0.0",
+            "version": "3.0.1",
             "seed": seed,
             "total_runs": len(ablation_rows) + len(sweep_rows) + len(sanity_rows),
             "production_regimes": list(PRODUCTION_REGIMES),

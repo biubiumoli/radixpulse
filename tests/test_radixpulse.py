@@ -890,6 +890,7 @@ def test_cli_generate_traces_and_replay_smoke(tmp_path: Path, capsys: pytest.Cap
     assert payload["invariants_verified"] is True
 
 
+@pytest.mark.slow
 def test_cli_benchmark_end_to_end_and_output_schemas(tmp_path: Path) -> None:
     out_dir = tmp_path / "bench_results"
     rc = cli.main(["benchmark", "--output-dir", str(out_dir), "--seed", "2027"])

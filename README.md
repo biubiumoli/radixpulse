@@ -1,4 +1,4 @@
-# RadixPulse v3.0
+# RadixPulse v3.0.1
 
 **Agentic Workload Trace Corpus, Open-Format Replayer, Analytical Adaptive 3-Tier KV-Cache Simulator, Real NVIDIA A100-40GB Calibration & Live 60fps Policy Race Console**
 
@@ -6,7 +6,7 @@ Built for **ModelScope AI Hackathon Tour 2027 — Direction 3 · Topic 3.2 (Infe
 
 - **Live 60fps Dual-Engine Interactive Console**: [https://radixpulse-sim.pages.dev/](https://radixpulse-sim.pages.dev/)
 - **Runtime Dependencies**: Pure Python 3.11+ standard library (`pytest` optional for the **101-case** verification suite; `playwright` optional for the bundled frontend E2E and 4-viewport zero-jitter checks in `scripts/`).
-- **Analytical Adaptive Framework (`PhaseGuard-KV v3`)**: Eliminates static capacity/duration magic constants (`MAX_PIN_RATIO=0.50`, `MAX_PIN_DURATION_MS=6000.0`, `PIN_PRIOR_MULTIPLIER=1.5`, `MAX_PREFETCH_L1_RATIO=0.25`, trunk heat cap `24`, retaining only standard online control hyperparameters such as step size, EWMA decay, and Laplace smoothing) in favor of unified marginal value density (`saved(b) = min(fetch, recompute)`), an online shadow-price $\lambda_{L1}$ multiplicative controller with dynamic free pin budget, per-tool-class online wait residual quantile $Q_\rho$, and a Three-Gate Prefetch controller (Value/Admission + H2D Backpressure + Physical Deadline). Refactored `radixpulse/policies.py` shrunk from `1,185` to **`1,002 LOC (-15.4%)`** while running at **`2,245 us/event`** on `mixed_production_diurnal` (`47%` faster than `RadixLRU` at `4,235 us/event` due to fewer L2/L3 thrashing evictions).
+- **Analytical Adaptive Framework (`PhaseGuard-KV v3`)**: Eliminates static capacity/duration magic constants (`MAX_PIN_RATIO=0.50`, `MAX_PIN_DURATION_MS=6000.0`, `PIN_PRIOR_MULTIPLIER=1.5`, `MAX_PREFETCH_L1_RATIO=0.25`, trunk heat cap `24`, retaining only standard online control hyperparameters such as step size, EWMA decay, and Laplace smoothing) in favor of unified marginal value density (`saved(b) = min(fetch, recompute)`), an online shadow-price $\lambda_{L1}$ multiplicative controller with dynamic free pin budget, per-tool-class online wait residual quantile $Q_\rho$, and a Three-Gate Prefetch controller (Value/Admission + H2D Backpressure + Physical Deadline). Refactored `radixpulse/policies.py` shrunk from `1,185` to **`1,002 LOC (-15.4%)`** while running at **`2,245.3 us/event`** on `mixed_production_diurnal` (`47%` faster than `RadixLRU` at `4,234.6 us/event`, measured with `verify_invariants=False` on single-thread Apple Silicon; enabling per-step invariant scans adds verification overhead).
 - **Real NVIDIA A100-40GB GPU Validation & Error Calibration**: Measured pinned PCIe H2D (`12.34 GB/s`) / D2H (`13.18 GB/s`), local `pd-ssd` (`0.331 GB/s` seq read, `0.328 ms` 4K p50), concurrent H2D DMA → BF16 decode interference (`+3.19%`), and live in-process **`vLLM 0.6.3.post1` (`Qwen/Qwen2.5-7B-Instruct` BF16)** multi-turn Agent traces on Vertex AI Spot `a2-highgpu-1g` (`results/real_gpu_calibration.json`, `results/REAL_GPU_VALIDATION.md`). Relative prefix-cache resume speedup matches live A100 vLLM to **`0.04 pp`** (`67.55%` live vs `67.51%` predicted), while absolute concurrent TTFT honestly exposes a `43.3–50.4%` Mean / `61.6–63.1%` P95 unmodeled GPU continuous-batching queueing gap and discovers a real-hardware **L3 latency inversion** on `0.331 GB/s` cloud `pd-ssd` (`3.8×` slower than 7B recompute).
 - **Open-Format Trace Compatibility**: **Mooncake FAST'25 JSONL Schema Compatible (Self-Roundtrip Verified; Real Cluster Calibration Planned for Phase 2)** bidirectional import & export and import-only conservative non-fabricating **vLLM / BurstGPT CSV** ingestion (`shared_system_blocks=0`, `inherit_session_history=False` by default).
 
@@ -16,16 +16,21 @@ Built for **ModelScope AI Hackathon Tour 2027 — Direction 3 · Topic 3.2 (Infe
 # 1. Generate all 6 deterministic JSONL agentic traces (seed=2027)
 python3 -m radixpulse.cli generate-traces --output-dir traces --seed 2027
 
-# 2. Run the full 199-run benchmark suite (78 core verified + 10 cross-model + 81 Pareto grid + 10 chunked-overlap + extra baselines)
+# 2. Run the full 199-invocation benchmark -> 174 JSON summary records
+#    (78 core per-step verified + 30 cross-model [10 cells x 3 policies -> 10 rows] + 81 Pareto grid + 10 chunked-overlap [5 regimes x 2 policies -> 5 rows])
 python3 -m radixpulse.cli benchmark --output-dir results --seed 2027 --verify-invariants
 
-# 3. Replay a RadixPulse, Mooncake FAST'25 JSONL, or BurstGPT/vLLM CSV trace (auto-detected)
+# 3. Reproduce the real NVIDIA A100-40GB calibration report out of the box from packaged raw data
+python3 scripts/calibrate_real_gpu.py --input results/raw/real_gpu_calibration_v4_raw.json
+
+# 4. Replay a RadixPulse, Mooncake FAST'25 JSONL, or BurstGPT/vLLM CSV trace (auto-detected)
 python3 -m radixpulse.cli replay --format mooncake --trace results/mooncake_compat_sample.jsonl --policy PhaseGuard-KV --verify-invariants
 
-# 4. Run the full 101-case verification test suite
+# 5. Run unit tests: unit/invariant suite (100/100 tests, ~5 min) or full suite incl. end-to-end benchmark CLI (101/101 tests, ~11 min)
+pytest -ra -m "not slow" tests/test_radixpulse.py
 pytest -ra tests/test_radixpulse.py
 
-# 5. Optional: run Playwright E2E + 4-viewport zero-jitter verification against local web/
+# 6. Optional: run Playwright E2E + 4-viewport zero-jitter verification against local web/
 python3 scripts/verify_layout_stability.py --web-dir web
 python3 scripts/verify_web_e2e.py --web-dir web --fps-seconds 30
 ```
@@ -69,7 +74,7 @@ All metrics below match `results/benchmark_summary.json` and `results/BENCHMARK_
 | `mixed_production_diurnal` | 2210.09 | 2718.53 | **150.01** | **-93.21%** | 10.184 / 57.008 | **0.270** / 43.531 | 9.312 / 22.867 | 8.71% |
 | `zero_sharing_random` *(sanity)* | 242.67 | 242.67 | **242.67** | **0.00% (0% hit)** | 0.000 / 46.844 | 0.000 / 46.844 | 0.000 / 0.000 | 0.00% |
 
-Note on `fanout_subagent_tree`: Gate 1 automatically detected high fanout prefetch waste and throttled total prefetch DMA down `10.6x` (`16.887 -> 1.586 GiB`, cutting absolute wasted DMA `4.6x` from `3.41 GiB` to `0.738 GiB` and reducing `demand_stall_attributed_to_prefetch_ms` to `0.00 ms`).
+Note on `fanout_subagent_tree`: percentage prefetch waste rose (`20.19% -> 46.55%`) solely because Gate 1 throttled total prefetch volume by `10.6x` (`16.887 -> 1.586 GiB`), while **absolute wasted PCIe traffic dropped `4.6x` (`3.41 -> 0.738 GiB`)** and `demand_stall_attributed_to_prefetch_ms` dropped to `0.00 ms`.
 
 ## Honest Cost Trade-Off Ledger (`Solved X -> Caused Y`), Pareto Frontier Gap & Overlap
 
@@ -94,7 +99,7 @@ The exact same `PhaseGuard-KV v3` policy (no static capacity/duration magic cons
 | `Qwen2.5-7B BF16` | `SWE_1.0x_CloudSSD` (1.5 GB/s) | 1.75 GiB | 722.39 ms | **68.50 ms** | **-90.52%** | -96.56% | 51.97% -> 54.12% |
 | `Qwen2.5-7B BF16` | `SlowHuman_3.0x` (1.5 GB/s) | 1.75 GiB | 325.67 ms | **68.23 ms** | **-79.05%** | -95.95% | 55.47% -> 55.16% |
 | `Qwen2.5-7B BF16` | `Fixed8GiB_NoWall` (6 GB/s) | 8.00 GiB | 67.89 ms | **67.89 ms** | 0.00% | 0.00% | 58.61% -> 58.80% |
-| `MLA Light-KV` (16 KiB/tok) | `SWE_1.0x` (6 GB/s) | 2.11 GiB | 175.35 ms | 175.62 ms | +0.15% | -94.49% | 50.40% -> 51.07% |
+| `MLA Light-KV` (67.5 KiB/tok, 1.65x recomp) | `SWE_1.0x` (6 GB/s) | 2.11 GiB | 175.35 ms | 175.62 ms | +0.15% | -94.49% | 50.40% -> 51.07% |
 | `MLA Light-KV` | `SWE_1.0x_CloudSSD` (1.5 GB/s) | 2.11 GiB | 2604.93 ms | **175.62 ms** | **-93.26%** | -94.83% | 48.34% -> 51.14% |
 | `MLA Light-KV` | `SlowHuman_3.0x` (1.5 GB/s) | 2.11 GiB | 1229.58 ms | **174.59 ms** | **-85.80%** | -96.09% | 53.20% -> 54.52% |
 
@@ -105,7 +110,7 @@ Executed on Vertex AI Spot `a2-highgpu-1g` (**NVIDIA A100-SXM4-40GB**, PyTorch `
 1. **Measured Hardware Constants**: Pinned PCIe **H2D `12.34 GB/s`** (`0.0175 ms` intercept), **D2H `13.18 GB/s`** (`0.0110 ms`); uncached `pd-ssd` **`0.331 GB/s`** seq read (`0.374 GB/s` rand 4 MiB, `0.290 GB/s` write, `0.328 ms` 4K p50); concurrent H2D DMA → 7B BF16 decode interference **`+3.19%`** (`3.070 -> 3.168 ms`); isolated `vLLM` microprobes **`19,076.2 tok/s`** cold prefill, **`25.56 ms`** batch-1 ITL, **`0.36 ms`** in-process engine overhead.
 2. **Live vLLM Multi-Turn Agent Replay vs Simulator (`Run A / B / C`)**:
    - **Relative Speedup Track (Prefix-Cache Physics Match)**: Live A100 vLLM agent-resume speedup (`Run C Prefix OFF` `304.29 ms` -> `Run A Prefix ON` `98.74 ms`) is **`67.55%`** vs simulator **`67.51%`** (**`0.04 pp` error**); all-request P95 relative speedup (`487.31 -> 288.23 / 277.54 ms`) is **`40.85–43.05%`** vs simulator **`43.13%`**.
-   - **Absolute MAPE Disclosure (Unmodeled Compute Queueing)**: Because `RadixPulse` models PCIe/NVMe bus queueing explicitly while treating GPU prefill compute as serial (without continuous-batching compute queueing under 9–10 concurrent requests), live absolute TTFT exceeds simulator single-request TTFT by `~1.8–1.9x` Mean (`43.3–50.4%` MAPE) and `~2.6–2.7x` P95 (`61.6–63.1%` MAPE). *(Note: the `35.33%` Run A / `30.71%` Run B GPU hit rates come from vLLM's periodic `metrics.py` log; per-request JSON omits hit rate, so the calibration table faithfully lists `N/A`.)*
+   - **Absolute MAPE Disclosure & Run A == Run B Sim Equality**: Because `RadixPulse` models PCIe/NVMe bus queueing explicitly while treating GPU prefill compute as serial (without continuous-batching compute queueing under 9–10 concurrent requests), live absolute TTFT exceeds simulator single-request TTFT by `~1.8–1.9x` Mean (`43.3–50.4%` MAPE) and `~2.6–2.7x` P95 (`61.6–63.1%` MAPE). Simulated Run A (`2,475` blocks) and Run B (`21,424` blocks) yield identical values (`82.096 / 106.444 ms`, `43.3%` L1 hit) because the reconstructed 69-request active hot set (`~1,830` blocks) fits inside `2,475` blocks, so `RadixLRU` only evicts completed background scan blocks—matching live A100 peak KV usage (`38.0%`) where Run A and Run B P95 differed narrowly (`288.2` vs `277.5 ms`). *(Note: `35.33%` Run A / `30.71%` Run B GPU hit rates come from vLLM's periodic `metrics.py` log; per-request JSON omits hit rate, so the calibration table faithfully lists `N/A`. Raw A100 output is packaged at `results/raw/real_gpu_calibration_v4_raw.json` for out-of-the-box reproduction via `python3 scripts/calibrate_real_gpu.py --input results/raw/real_gpu_calibration_v4_raw.json`.)*
 3. **First-Principles L3 Compute-vs-Fetch Crossover Discovery**: On real A100 + `0.331 GB/s` GCP `pd-ssd`, fetching one 7B block from L3 (`3.189 ms`) is **`3.8x` SLOWER** than recomputing 16 tokens on A100 (`0.839 ms`), whereas L2 PCIe (`0.092 ms`) is **`9.1x` FASTER** than recompute. Naive 3-tier offload to `pd-ssd` causes a `211x` latency inversion (`RadixLRU` `34,155.17 ms` -> `PhaseGuard` `10,661.42 ms`); honoring the analytical admission boundary `l3_bw > kv_bpt * prefill_tok_s` (`1.094 GB/s` for 7B on A100) bypasses slow L3 (`l3 = 0`), collapsing P95 to **`162.07 ms` (`RadixLRU`) vs `114.83 ms` (`PhaseGuard-KV v3`, `-29.15%`, recompute `38.74% -> 33.35%`)**.
 
 ## Imperfect Lifecycle Signal Robustness (`10N`), Paired `hooks-off` (`3P`) & Mooncake Self-Roundtrip
@@ -119,6 +124,12 @@ Executed on Vertex AI Spot `a2-highgpu-1g` (**NVIDIA A100-SXM4-40GB**, PyTorch `
 - `radixpulse/`: Pure stdlib Python 3 package (`schema.py`, `traces.py`, `adapters.py`, `policies.py`, `simulator.py`, `benchmark.py`, `cli.py`).
 - `tests/test_radixpulse.py`: **101** parametrized unit, algebra, analytical v3, cross-model, Pareto, immutable-L3, 2-hop, interval-bus, causal-mutation, imperfect-signal, adapter, and CLI tests.
 - `scripts/`: Real GPU runner & calibrator (`real_gpu_calibration_runner.py`, `calibrate_real_gpu.py`), Playwright verification suite (`verify_web_e2e.py`, `verify_layout_stability.py`), and demo production scripts.
-- `results/`: Deterministic benchmark JSON/CSVs, `real_gpu_calibration.json`, `hardware_profile_real_gpu.json`, `REAL_GPU_VALIDATION.md`, Mooncake sample JSONL, and 150-frame Web UI replay snapshots.
+- `results/`: Deterministic benchmark JSON/CSVs, `raw/real_gpu_calibration_v4_raw.json`, `real_gpu_calibration.json`, `hardware_profile_real_gpu.json`, `REAL_GPU_VALIDATION.md`, Mooncake sample JSONL, and 150-frame Web UI replay snapshots.
 - `web/`: Self-contained zero-dependency dark-field 60fps dual-engine Radix-Tree & L1/L2/L3 fluid race console.
 - `SPEC.md` & `reproduce.sh`: Full physical specification and one-command reproduction script.
+
+## Changelog (`v3.0.1`)
+
+- Aligned all MLA profile documentation and Web UI labels to exact `schema.py` constants (`60L × 576 latent × 2B = 69,120 B/tok = 67.5 KiB/tok`, `1,080 KiB / 16-tok block`, `16,000 tok/s`, `1.65x` recompute multiplier, `0.670 GB/s` L3 crossover).
+- Packaged raw Vertex AI Spot A100 calibration output (`results/raw/real_gpu_calibration_v4_raw.json`) for zero-friction offline calibration reproduction (`python3 scripts/calibrate_real_gpu.py --input results/raw/real_gpu_calibration_v4_raw.json`).
+- Unified run-count terminology (`199` simulation invocations yielding `174` JSON summary records), documented simulated Run A == Run B hot-set equality and `fanout` waste-rate vs absolute-bytes reduction, marked `test_cli_benchmark_end_to_end_and_output_schemas` with `@pytest.mark.slow` (`100/100` unit+invariant tests in ~5 min vs `101/101` full suite in ~11 min), and specified the `verify_invariants=False` single-thread Apple Silicon timing condition for `us/event`.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "radixpulse"
-version = "3.0.0"
+version = "3.0.1"
 description = "Deterministic Agentic KV-Cache trace corpus, Mooncake/vLLM open-trace replayer, 3-tier memory hierarchy simulator, and 60fps live policy race console."
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -39,3 +39,6 @@ packages = ["radixpulse"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+markers = [
+  "slow: marks full end-to-end 199-invocation CLI benchmark test (~6 min alone, ~11 min full suite)",
+]

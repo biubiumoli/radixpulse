@@ -51,7 +51,7 @@ from .simulator import (
 )
 from .traces import generate_all_traces, generate_regime_trace, write_all_traces
 
-__version__ = "3.0.0"
+__version__ = "3.0.1"
 
 __all__ = [
     "ALL_REGIMES",

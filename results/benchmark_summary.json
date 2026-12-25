@@ -1,7 +1,7 @@
 {
   "metadata": {
     "package": "radixpulse",
-    "version": "3.0.0",
+    "version": "3.0.1",
     "seed": 2027,
     "total_runs": 60,
     "production_regimes": [

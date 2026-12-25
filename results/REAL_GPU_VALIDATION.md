@@ -25,7 +25,9 @@
 | Run B: Abundant KV (`util=0.85`, Prefix ON) | 21424 blks (18.3066 GiB) | 145.2 / 277.5 | 82.1 / 106.4 | 43.5% / 61.6% | 109.4 / 257.9 | 52.1 / 52.1 | N/A / 43.3% |
 | Run C: No Prefix Cache (`util=0.44`, Prefix OFF) | 2475 blks (2.1149 GiB) | 252.3 / 487.3 | 125.2 / 187.2 | 50.4% / 61.6% | 304.3 / 490.5 | 160.3 / 187.2 | N/A / 0.0% |
 
-*Note: `35.33%` (Run A) and `30.71%` (Run B) GPU prefix hit rates were observed in vLLM's periodic `metrics.py:365` logger; per-request JSON output does not return individual hit rates, so the `Live` column faithfully reports `N/A`.*
+*Note: GPU prefix hit rates (`35.33%` Run A / `30.71%` Run B) were observed in vLLM's periodic `metrics.py:365` logger; per-request JSON output does not return individual hit rates, so the `Live` column faithfully reports `N/A`. Simulated Run A (`2,475` blocks) and Run B (`21,424` blocks) yield identical metrics (`82.096 / 106.444 ms`, `43.3%` L1 hit) because the reconstructed 69-request trace's active hot set (`~1,830` blocks) fits inside `2,475` blocks, so `RadixLRU` evicts only completed background scan blocks—consistent with live A100 peak KV utilization (`38.0%`) where real Run A and Run B P95 also differed narrowly (`288.2` vs `277.5 ms`).*
+
+*Reproduce out of the box*: `python3 scripts/calibrate_real_gpu.py --input results/raw/real_gpu_calibration_v4_raw.json`
 
 ## 3. Calibrated 3-Tier Projection & First-Principles L3 Compute-vs-Fetch Crossover (`Qwen2.5-7B`, L1 = 1.75 GiB)
 
@@ -46,6 +48,7 @@
 ## 5. Honest Scope & Unmodeled Physical Differences
 
 - Single-GPU A100-40GB cannot fit Qwen2.5-32B BF16 weights (65.5 GB); real GPU validation uses Qwen2.5-7B-Instruct BF16 (57,344 B/tok) with iso-token KV wall via --gpu-memory-utilization.
+- Simulated Run A (2,475 blocks) and Run B (21,424 blocks) produce identical values (82.096 / 106.444 ms, 0.432617 L1 hit) because the reconstructed 69-request active hot set (~1,830 blocks) fits inside the 2,475-block HBM pool, so RadixLRU only evicts completed background scan blocks — matching live A100 peak KV utilization (38.0%) where Run A vs Run B also differed only slightly (288.2 vs 277.5 ms P95).
 - Single-node VM cannot measure cross-node RDMA L2 (Mooncake Store); L2 PCIe H2D/D2H and L3 local pd-ssd were measured directly via Phase 1 microbenchmarks.
 - Stock vLLM prefix caching is HBM-only without native pin/prefetch sidecar hooks; live GPU runs calibrate hardware constants and verify HBM capacity-wall eviction, while 3-tier PhaseGuard-KV gains remain simulation-projected on real measured constants.
 - Simulator does not model concurrent continuous-batching scheduler queueing; absolute TTFT under concurrent bursts can exceed serial-step predictions by the unmodeled queueing term, while relative cold->wall->abundant deltas isolate prefix-cache physics cleanly.
