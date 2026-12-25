@@ -1,4 +1,4 @@
-# RadixPulse v4.0.0
+# RadixPulse v4.0.1
 
 **Agentic Workload Trace Corpus, Analytical Adaptive 3-Tier KV-Cache Simulator, Live `vLLM` `PhaseGuardEvictor` Module (Proven on Real NVIDIA A100-40GB at 100% KV-Pool Saturation), & Interactive Physics Workbench**
 
@@ -129,12 +129,16 @@ Executed on Vertex AI Spot `a2-highgpu-1g` (**NVIDIA A100-SXM4-40GB**, PyTorch `
 - `web/`: Self-contained zero-dependency dark-field 60fps `v4.0` 4-Tab Interactive Physics Workbench (`Hero Crisis Race`, `Tab 01 Live What-If & L3 Inversion Dual Curve`, `Tab 02 Real A100 + vLLM Proof`, `Tab 03 Oscilloscope & Pareto`, `Tab 04 On-Demand Ledger`).
 - `SPEC.md` & `reproduce.sh`: Full physical specification and one-command reproduction script.
 
+## Changelog (`v4.0.1`)
+
+- Aligned Tab 01 interactive physics sandbox (`web/app.js`) to exact measured A100 PCIe H2D (`0.01747 ms`) and GCP `pd-ssd` (`0.3276 ms`) fixed overheads (`0.331 GB/s` default), achieving 100% numeric parity with Hero KPI #3, Tab 02, and `results/real_gpu_calibration.json` (`3.8x` slowdown, `PCIe 9.1x faster`, `0.092 ms` L2, `3.19 ms` L3, `34.2 s -> 10.7 s`, Auto-Bypass `162.1 -> 114.8 ms / -29.1%`).
+- Re-rendered uncropped `v4.0.1` 1080p30 broadcast demo video (`110.13s`, `107.78 MiB`, `3.3%` frozen, `-17.0 dB`, flagship Mandarin `gemini-3.8-flash-tts` `voice_4mrcb06zqjck` ear-verified zero misreads + clean sidechain-ducked acoustic bed, `SHA-256 3dde420c571048160adb9a62107bd3813046c425f2ef487e87c282c7a10ba09c`), keeping Act 1 strictly inside the crisis segment and keeping all 5 Tab 01 sliders, bottom P95 flip cards, and Tab 04's left regime column uncropped.
+
 ## Changelog (`v4.0.0`)
 
 - Added pure-Python `radixpulse/vllm_evictor.py` implementing the exact 6-method `vLLM 0.6.3.post1` `evictor_v2.Evictor` contract with lazy-deletion min-heaps, bounded `max_protected_blocks` anti-deadlock escape valve, pre-boot `make_evictor` monkeypatch, and symmetric `InstrumentedEvictorWrapper` (+15 dedicated unit & local 3-stage victim-replay tests, `116` total tests).
 - Executed balanced 4-replicate real NVIDIA A100-40GB + live `vLLM 0.6.3.post1` (`Qwen/Qwen2.5-7B-Instruct` BF16, `num_gpu_blocks_override=2048` 100% KV-pool saturation) eviction proof (`results/real_gpu_eviction.json`, `results/raw/real_gpu_eviction_v4_raw.json`): `Stock LRUEvictor` evicted `1,200/1,200` paused agent blocks (`0.00%` hit, `188.3 ms` P95), whereas live-injected `PhaseGuardEvictor` evicted `0/1,200` (`22.66%` exact hit), slashing resume TTFT `-76.78%` P50 (`40.5 ms`) and `-72.52%` P95 (`51.7 ms`) with zero filler penalty (`-0.91% / -2.68%`), `+3.11%` throughput, and `0` deadlocks.
 - Redesigned `web/` (`https://radixpulse-sim.pages.dev/`) into a breathable `v4.0` 4-Tab Interactive Physics Workbench with crisis-first Hero Race, live Bandwidth-vs-Block-Latency L3 inversion playground (`1.094 GB/s` crossover + Auto-Bypass toggle), visual-first Real A100 comparison bars, and `0.0 px` drift / `0` clipping across all 4 viewports.
-- Produced new `v4.0` HiDPI Spotlight-Zoom 1080p walkthrough video (`110.13s`, `0.0%` frozen, `-17.0 dB`, flagship Mandarin `gemini-3.8-flash-tts` + sidechain-ducked acoustic bed).
 
 ## Changelog (`v3.0.1`)
 
