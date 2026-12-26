@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright E2E + Seat 1B Regression + 30s Desktop/Mobile RAF FPS verifier for RadixPulse v4.0 Web UI."""
+"""Playwright E2E + Seat 1B Regression + 30s Desktop/Mobile RAF FPS verifier for RadixPulse v4.1 Web UI."""
 
 from __future__ import annotations
 
@@ -217,6 +217,10 @@ def run_edge_case_regressions(browser, url: str) -> dict[str, str]:
             app.setBaseline('constructor'),
             app.setPrimary('toString'),
             app.setPlaying('true'),
+            app.setGuidedBeat(0),
+            app.setGuidedBeat(4),
+            app.setGuidedBeat(1.5),
+            app.setGuidedBeat('2'),
             app.stepVisualClock(-10),
             app.stepVisualClock(NaN),
           ];
@@ -225,7 +229,7 @@ def run_edge_case_regressions(browser, url: str) -> dict[str, str]:
         }"""
     )
     assert api_ok, "P1-05 / S1B-P1-02 fail: Invalid RadixPulseApp API call (incl. prototype keys) mutated state or returned true"
-    results["P1-05_S1B-P1-02_api_strict_and_prototype_guards"] = "PASS (22 invalid/prototype calls rejected, zero mutation)"
+    results["P1-05_S1B-P1-02_api_strict_and_prototype_guards"] = "PASS (26 invalid/prototype calls rejected, zero mutation)"
 
     # S1B-P2-01: Backward / non-consecutive frame jump MUST clear stale particles, callouts, and stallFlash!
     jump_fx_ok = p3.evaluate(
@@ -336,26 +340,83 @@ def verify_url(url: str, out_dir: pathlib.Path, prefix: str, fps_seconds: float)
         # Verify dynamic header sanity chip & dramatic non-0% initial landing frame
         meta_sanity = page.locator("#meta-sanity-val").inner_text()
         assert "PASS · 0.00% Bias" in meta_sanity, f"Unexpected header sanity pill: {meta_sanity!r}"
-        initial_frame = page.evaluate("() => window.RadixPulseApp.getSnapshot().state.frameIndex")
-        assert initial_frame > 0, f"v4.0 Hero landed on dead 0.0% frame 0! initial_frame={initial_frame}"
+        initial_state = page.evaluate("() => window.RadixPulseApp.getSnapshot().state")
+        initial_frame = initial_state["frameIndex"]
+        assert initial_frame > 0, f"v4.1 Hero landed on dead 0.0% frame 0! initial_frame={initial_frame}"
 
-        # V4-01: Tab 1 Interactive Physics Sandbox L3 Inversion Alert + Auto-Bypass + A100 Reset
+        # V4.1-01: Live 1-Line Causal Narrator Strip updates cleanly across Warmup -> Crisis -> Recovery
+        narrator_land = page.locator("#narrator-text").inner_text().strip()
+        assert len(narrator_land) > 15 and "NaN" not in narrator_land, f"Landing narrator invalid: {narrator_land!r}"
+        page.evaluate("() => { window.RadixPulseApp.setPlaying(false); window.RadixPulseApp.setFrame(0); }")
+        narrator_warm = page.locator("#narrator-text").inner_text().strip()
+        assert "预热" in page.locator("#narrator-phase-pill").inner_text() or "HBM" in narrator_warm, f"Warmup narrator mismatch: {narrator_warm!r}"
+        page.evaluate("() => window.RadixPulseApp.setFrame(111)")
+        narrator_crisis = page.locator("#narrator-text").inner_text().strip()
+        assert "慢盘" in narrator_crisis and "3409" in narrator_crisis, f"Crisis narrator mismatch: {narrator_crisis!r}"
+        page.evaluate("() => window.RadixPulseApp.setFrame(112)")
+        narrator_recov = page.locator("#narrator-text").inner_text().strip()
+        assert "156.0" in narrator_recov and "93.9%" in narrator_recov, f"Recovery narrator mismatch: {narrator_recov!r}"
+
+        # V4.1-02: One-click 10s Guided Story (3-Beat Walkthrough + Bridge CTA + Cancelability)
+        page.locator("#btn-guided-story").click()
+        time.sleep(0.08)
+        g1 = page.evaluate("() => window.RadixPulseApp.getSnapshot().state.guidedStory")
+        assert g1["active"] is True and g1["beat"] == 1, f"Guided Beat 1 failed: {g1}"
+        assert "故障" in page.locator("#narrator-text").inner_text(), "Beat 1 narrator missing failure cue"
+        page.evaluate("() => window.RadixPulseApp.setGuidedBeat(2)")
+        time.sleep(0.08)
+        g2 = page.evaluate("() => window.RadixPulseApp.getSnapshot().state.guidedStory")
+        assert g2["active"] is True and g2["beat"] == 2, f"Guided Beat 2 failed: {g2}"
+        assert "λ_L1" in page.locator("#narrator-text").inner_text(), "Beat 2 narrator missing λ_L1 cue"
+        page.evaluate("() => window.RadixPulseApp.setGuidedBeat(3)")
+        time.sleep(0.08)
+        g3 = page.evaluate("() => window.RadixPulseApp.getSnapshot().state.guidedStory")
+        assert g3["active"] is True and g3["beat"] == 3, f"Guided Beat 3 failed: {g3}"
+        assert page.locator("#btn-narrator-next").is_visible(), "Beat 3 bridge CTA pill not visible"
+        page.locator("#btn-narrator-next").click()
+        time.sleep(0.1)
+        g_after = page.evaluate("() => window.RadixPulseApp.getSnapshot().state")
+        assert g_after["guidedStory"]["active"] is False and g_after["activeTab"] == "realgpu", f"Bridge CTA failed: {g_after}"
+
+        # V4.1-03: Tab 01 (DEFAULT ACTIVE) Real A100 + vLLM Eviction Proof & 3 Core Mechanisms Strip
+        assert initial_state["activeTab"] == "realgpu", f"Expected Tab 01 default 'realgpu', got {initial_state['activeTab']!r}"
+        assert page.locator("#gpu-evict-bars .vc-card").count() == 4, "Missing 4 visual comparison cards in Tab 01 Real A100 Eviction"
+        assert page.locator("#core-mechanisms-block .mech-card").count() == 3, "Missing 3 Core Mechanisms cards in Tab 01"
+        assert "0.04 pp" in page.locator("#gpu-cal-kpis").inner_text(), "Missing 0.04 pp relative calibration KPI in Tab 01"
+        assert page.locator("#panel-realgpu details[open]").count() == 0, "Tab 01 raw tables must start collapsed!"
+        assert page.locator("#gpu-evict-tbody tr").count() == 2, "Missing 2 real A100 eviction rows"
+        assert page.locator("#gpu-cal-tbody tr").count() >= 3, "Missing real A100 calibration rows"
+
+        # V4.1-04: Bridge CTA from Tab 01 -> Tab 02 Interactive Physics Sandbox + Exact v4.0.1 Calibrated Physics Parity
+        page.locator("#btn-bridge-to-sandbox").click()
+        time.sleep(0.1)
+        assert page.evaluate("() => window.RadixPulseApp.getSnapshot().state.activeTab") == "sandbox", "Tab 01 -> Tab 02 bridge failed"
         meter_cls_before = page.locator("#sb-meter-card").get_attribute("class") or ""
         assert "meter-danger" in meter_cls_before, f"Expected initial RED L3 inversion alert on 7B pd-ssd, got {meter_cls_before!r}"
+        sb_headline = page.locator("#sb-meter-headline").inner_text()
+        sb_ratio = page.locator("#sb-blk-ratio").inner_text()
+        sb_l2_val = page.locator("#sb-bar-l2-val").inner_text()
+        sb_l3_val = page.locator("#sb-bar-l3-val").inner_text()
+        sb_rl_red = page.locator("#sb-proj-rl-p95").inner_text()
+        sb_pg_red = page.locator("#sb-proj-pg-p95").inner_text()
+        assert "3.8×" in sb_headline, f"Expected 3.8× inversion ratio, got {sb_headline!r}"
+        assert "PCIe 9.1× faster" in sb_ratio, f"Expected PCIe 9.1× faster, got {sb_ratio!r}"
+        assert "0.092 ms" in sb_l2_val and "3.19 ms" in sb_l3_val, f"Expected 0.092 ms L2 & 3.19 ms L3, got L2={sb_l2_val!r} L3={sb_l3_val!r}"
+        assert "34.2 s" in sb_rl_red and "10.7 s" in sb_pg_red, f"Expected 34.2 s -> 10.7 s slow L3, got {sb_rl_red!r} -> {sb_pg_red!r}"
+
         page.locator("#sb-bypass-toggle").click()
         time.sleep(0.08)
         meter_cls_after = page.locator("#sb-meter-card").get_attribute("class") or ""
         assert "meter-safe" in meter_cls_after, f"Expected GREEN meter-safe after Auto-Bypass ON, got {meter_cls_after!r}"
+        sb_rl_by = page.locator("#sb-proj-rl-p95").inner_text()
+        sb_pg_by = page.locator("#sb-proj-pg-p95").inner_text()
+        sb_delta_by = page.locator("#sb-proj-delta-val").inner_text()
+        assert "162.1 ms" in sb_rl_by and "114.8 ms" in sb_pg_by and ("-29.1%" in sb_delta_by or "-29.2%" in sb_delta_by), (
+            f"Auto-Bypass physics mismatch: {sb_rl_by!r} -> {sb_pg_by!r} ({sb_delta_by!r})"
+        )
         page.locator("#btn-sb-reset-a100").click()
         time.sleep(0.08)
         assert "meter-danger" in (page.locator("#sb-meter-card").get_attribute("class") or ""), "Reset to A100 did not restore initial red L3 inversion state"
-
-        # V4-02: Tab 2 Real A100 Eviction + Calibration Card renders cleanly (incl. visual bars + disclosure tables)
-        page.evaluate("() => window.RadixPulseApp.setTab('realgpu')")
-        time.sleep(0.08)
-        assert page.locator("#gpu-evict-bars .vc-card").count() == 4, "Missing 4 visual comparison cards in Tab 2 Real A100 Eviction"
-        assert page.locator("#gpu-evict-tbody tr").count() == 2, "Missing 2 real A100 eviction rows"
-        assert page.locator("#gpu-cal-tbody tr").count() >= 3, "Missing real A100 calibration rows"
 
         # Switch to Tab 3 Scope for KPI & Sweep assertions
         page.evaluate("() => window.RadixPulseApp.setTab('scope')")
@@ -508,6 +569,27 @@ def verify_url(url: str, out_dir: pathlib.Path, prefix: str, fps_seconds: float)
 
         overflow_mobile = mpage.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
         assert overflow_mobile <= 1, f"Mobile 375px horizontal overflow detected: {overflow_mobile}px"
+
+        # V4.1-05: Active 5th regime pill ("生产混合潮汐") MUST be scrolled into visible view on 375x812 mobile!
+        active_pill_vis = mpage.evaluate(
+            """() => {
+              const strip = document.getElementById('regime-tabs');
+              const act = strip?.querySelector('.seg-btn.active');
+              if (!strip || !act) return { ok: false, reason: 'missing' };
+              const sr = strip.getBoundingClientRect();
+              const ar = act.getBoundingClientRect();
+              return {
+                ok: ar.left >= sr.left - 2 && ar.right <= sr.right + 2 && ar.right <= window.innerWidth + 1,
+                text: act.innerText,
+                scrollLeft: strip.scrollLeft,
+                arLeft: ar.left,
+                arRight: ar.right,
+                srLeft: sr.left,
+                srRight: sr.right,
+              };
+            }"""
+        )
+        assert active_pill_vis["ok"], f"Mobile active regime pill scrolled off-screen! {active_pill_vis}"
 
         mpage.evaluate("""() => {
           window.RadixPulseApp.setPlaying(false);

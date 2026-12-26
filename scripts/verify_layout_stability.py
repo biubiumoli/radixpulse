@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright 4-viewport zero-jitter, pixel-alignment, zero-clipping & visual-evidence verifier for RadixPulse v4.0."""
+"""Playwright 5-viewport zero-jitter, pixel-alignment, zero-clipping & visual-evidence verifier for RadixPulse v4.1."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ CHROME_BIN = _resolve_chrome_bin()
 
 VIEWPORTS = [
     ("1440x900", 1440, 900),
+    ("1280x720", 1280, 720),
     ("1280x800", 1280, 800),
     ("1024x768", 1024, 768),
     ("375x812", 375, 812),
@@ -44,6 +45,7 @@ JITTER_SELECTORS = [
     ".viewport-header",
     ".vh-row-top",
     ".vh-right",
+    "#causal-narrator-bar",
     "#evt-badge",
     "#evt-session",
     "#replay-clock",
@@ -156,7 +158,9 @@ def check_alignment_and_clipping(page: Page, vw: int) -> dict[str, Any]:
             ['workbench-nav', '.workbench-nav'],
             ['sandbox-grid', '#panel-sandbox:not([hidden]) .sandbox-grid'],
             ['gpu-evict-block', '#panel-realgpu:not([hidden]) #gpu-evict-block'],
+            ['core-mechanisms-block', '#panel-realgpu:not([hidden]) #core-mechanisms-block'],
             ['gpu-cal-block', '#panel-realgpu:not([hidden]) #gpu-cal-block'],
+            ['next-step-bridge', '#panel-realgpu:not([hidden]) .next-step-bridge'],
             ['scope-grid', '#panel-scope:not([hidden]) .scope-grid'],
             ['analysis-grid', '#panel-scope:not([hidden]) .analysis-grid'],
             ['mooncake-strip', '#panel-ledger:not([hidden]) #subpanel-ablation:not([hidden]) .mooncake-strip'],
@@ -198,9 +202,9 @@ def check_alignment_and_clipping(page: Page, vw: int) -> dict[str, Any]:
           // Check clipping / horizontal overflow on visible text & UI containers
           const clipped = [];
           const checkSels = [
-            '.band-head', '.band-note', '.hero-kpi-card', '.vh-title', '#evt-badge', '#evt-session', '#replay-clock',
+            '.band-head', '.band-note', '.hero-kpi-card', '.vh-title', '#causal-narrator-bar', '#evt-badge', '#evt-session', '#replay-clock',
             '.panel-head', '#evt-ttft', '#bar-step-text', '.mc-cell', '.mc-pol', '.mc-val', '.mc-sub',
-            '.lane-p95', '.lane-meta', '.top-bar', '.console-select', '.inversion-meter', '.sb-card',
+            '.lane-p95', '.lane-meta', '.top-bar', '.console-select', '.inversion-meter', '.sb-card', '.mech-card',
           ];
           const measureCanvas = document.createElement('canvas');
           const mCtx = measureCanvas.getContext('2d');
@@ -374,12 +378,12 @@ def verify_viewport(
 
     # Check alignment & clipping across ALL 4 tabs in ZH + EN!
     tab_checks_zh: dict[str, Any] = {}
-    for tk in ("sandbox", "realgpu", "scope", "ledger"):
+    for tk in ("realgpu", "sandbox", "scope", "ledger"):
         page.evaluate(f"() => {{ window.RadixPulseApp.setTab('{tk}'); window.RadixPulseApp.setFrame({evt_info['ttftFrame']}); }}")
         time.sleep(0.06)
         tab_checks_zh[tk] = check_alignment_and_clipping(page, vw)
 
-    # EN mode jitter & alignment across default Sandbox + Scope
+    # EN mode jitter & alignment across default RealGPU + Sandbox + Scope
     page.locator("#btn-lang-toggle").click()
     time.sleep(0.08)
     page.evaluate("() => window.RadixPulseApp.setTab('scope')")
@@ -389,6 +393,8 @@ def verify_viewport(
         en_samples.append(measure_boxes(page, JITTER_SELECTORS))
     max_en_drift, _ = compute_max_drift(en_samples)
     align_scope_en = check_alignment_and_clipping(page, vw)
+    page.evaluate("() => window.RadixPulseApp.setTab('realgpu')")
+    align_realgpu_en = check_alignment_and_clipping(page, vw)
     page.evaluate("() => window.RadixPulseApp.setTab('sandbox')")
     align_sandbox_en = check_alignment_and_clipping(page, vw)
 
@@ -400,10 +406,11 @@ def verify_viewport(
     if capture_shots:
         shot_dir = out_dir
         shot_dir.mkdir(parents=True, exist_ok=True)
-        # Restore dramatic crisis landing frame for Hero capture
+        # Restore dramatic crisis landing frame & default Tab 01 (realgpu) for Hero capture
         page.evaluate(f"""() => {{
+          window.RadixPulseApp.stopGuidedStory();
           window.RadixPulseApp.setPlaying(false);
-          window.RadixPulseApp.setTab('sandbox');
+          window.RadixPulseApp.setTab('realgpu');
           window.RadixPulseApp.resetSandboxA100();
           window.RadixPulseApp.setFrame({landing_frame_idx});
           for (let i = 0; i < 6; i++) window.RadixPulseApp.stepVisualClock(33.333);
@@ -417,53 +424,41 @@ def verify_viewport(
             page.screenshot(path=str(p_hero), full_page=False)
             shots["hero_fold"] = str(p_hero)
 
-            # Tab 1: Sandbox Red L3 Inversion Alert
+            # Guided Story Beat 1/3 -> Beat 2/3 -> Beat 3/3 (capture Beat 3 showing emerald spotlight + bridge CTA, or Beat 1)
+            page.evaluate("""() => {
+              window.RadixPulseApp.setGuidedBeat(3);
+              for (let i = 0; i < 4; i++) window.RadixPulseApp.stepVisualClock(33.333);
+              document.activeElement && document.activeElement.blur();
+              window.scrollTo(0, 0);
+            }""")
+            time.sleep(0.12)
+            p_guided = shot_dir / f"{prefix}_{label}_02_guided_beat.png"
+            page.screenshot(path=str(p_guided), full_page=False)
+            shots["guided_beat"] = str(p_guided)
+            page.evaluate("() => window.RadixPulseApp.stopGuidedStory()")
+
+            # Tab 01: Real A100 + vLLM Eviction Proof + 3 Core Mechanisms Strip
             sb_y = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('#workbench-tabs').getBoundingClientRect().top + window.scrollY - 8))")
-            page.evaluate(f"() => window.scrollTo(0, {sb_y})")
-            time.sleep(0.12)
-            p_sb_red = shot_dir / f"{prefix}_{label}_02_tab1_sandbox_red.png"
-            page.screenshot(path=str(p_sb_red), full_page=False)
-            shots["tab1_sandbox_red"] = str(p_sb_red)
-
-            # Tab 1: Sandbox Auto-Bypass ON (Green Safe)
-            page.evaluate("() => window.RadixPulseApp.setSandbox({ autoBypassL3: true })")
-            time.sleep(0.12)
-            p_sb_on = shot_dir / f"{prefix}_{label}_03_tab1_sandbox_bypass.png"
-            page.screenshot(path=str(p_sb_on), full_page=False)
-            shots["tab1_sandbox_bypass"] = str(p_sb_on)
-            page.evaluate("() => window.RadixPulseApp.resetSandboxA100()")
-
-            # Tab 2: Real A100 + vLLM Eviction & Calibration Proof
             page.evaluate(f"() => {{ window.RadixPulseApp.setTab('realgpu'); window.scrollTo(0, {sb_y}); }}")
             time.sleep(0.12)
-            p_gpu = shot_dir / f"{prefix}_{label}_04_tab2_realgpu.png"
+            p_gpu = shot_dir / f"{prefix}_{label}_03_tab1_realgpu_mech.png"
             page.screenshot(path=str(p_gpu), full_page=False)
-            shots["tab2_realgpu"] = str(p_gpu)
+            shots["tab1_realgpu_mech"] = str(p_gpu)
 
-            # Tab 3: Synchronized Oscilloscope + Pareto/Sweep
-            page.evaluate(f"() => {{ window.RadixPulseApp.setTab('scope'); window.scrollTo(0, {sb_y}); }}")
+            # Tab 02: Interactive Physics Sandbox (Exact calibrated 3.8x slow-disk alert)
+            page.evaluate(f"() => {{ window.RadixPulseApp.setTab('sandbox'); window.RadixPulseApp.resetSandboxA100(); window.scrollTo(0, {sb_y}); }}")
             time.sleep(0.12)
-            p_scope = shot_dir / f"{prefix}_{label}_05_tab3_scope.png"
-            page.screenshot(path=str(p_scope), full_page=False)
-            shots["tab3_scope"] = str(p_scope)
-
-            # Tab 4: On-Demand Ledger (Cost Trade-off subtab)
-            page.evaluate(f"() => {{ window.RadixPulseApp.setTab('ledger'); window.RadixPulseApp.setLedgerSubtab('cost'); window.scrollTo(0, {sb_y}); }}")
-            time.sleep(0.12)
-            p_ledger = shot_dir / f"{prefix}_{label}_06_tab4_ledger.png"
-            page.screenshot(path=str(p_ledger), full_page=False)
-            shots["tab4_ledger"] = str(p_ledger)
+            p_sb = shot_dir / f"{prefix}_{label}_04_tab2_sandbox.png"
+            page.screenshot(path=str(p_sb), full_page=False)
+            shots["tab2_sandbox"] = str(p_sb)
+        elif vw == 1280 and vh == 720:
+            p_hero_720 = shot_dir / f"{prefix}_{label}_01_hero_fold.png"
+            page.screenshot(path=str(p_hero_720), full_page=False)
+            shots["hero_fold_1280x720"] = str(p_hero_720)
         elif vw == 375:
             p_fold = shot_dir / f"{prefix}_{label}_01_mobile_fold.png"
             page.screenshot(path=str(p_fold), full_page=False)
             shots["mobile_fold"] = str(p_fold)
-
-            sb_y = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('#workbench-tabs').getBoundingClientRect().top + window.scrollY - 6))")
-            page.evaluate(f"() => window.scrollTo(0, {sb_y})")
-            time.sleep(0.12)
-            p_sb = shot_dir / f"{prefix}_{label}_02_mobile_sandbox.png"
-            page.screenshot(path=str(p_sb), full_page=False)
-            shots["mobile_sandbox"] = str(p_sb)
 
     ctx.close()
 
@@ -480,6 +475,7 @@ def verify_viewport(
         "frame_drifts_nonzero": {k: v for k, v in frame_drifts.items() if v["max"] > 0.0},
         "tab_checks_zh": tab_checks_zh,
         "align_scope_en": align_scope_en,
+        "align_realgpu_en": align_realgpu_en,
         "align_sandbox_en": align_sandbox_en,
         "console_errors": console_errors,
         "page_errors": page_errors,
@@ -491,7 +487,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", type=str, default=None)
     parser.add_argument("--web-dir", type=pathlib.Path, default=pathlib.Path("web"))
-    parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("../qc_evidence/v4_release"))
+    parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("../qc_evidence/v41_release"))
     parser.add_argument("--prefix", type=str, default="local")
     parser.add_argument("--no-shots", action="store_true")
     args = parser.parse_args()
@@ -533,6 +529,7 @@ def main() -> int:
 
                 all_checks = [(f"ZH_{tk}", al) for tk, al in res["tab_checks_zh"].items()] + [
                     ("EN_scope", res["align_scope_en"]),
+                    ("EN_realgpu", res["align_realgpu_en"]),
                     ("EN_sandbox", res["align_sandbox_en"]),
                 ]
                 max_edge = 0.0

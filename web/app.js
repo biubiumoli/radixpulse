@@ -1,4 +1,4 @@
-/* RadixPulse v4.0 — 60fps Live Dual-Engine Radix-Tree Race, Interactive Physics Workbench & Real A100 Eviction Proof
+/* RadixPulse v4.1 — 60fps Live Dual-Engine Radix-Tree Race, Judge-Narrative Walkthrough, Real A100 Eviction Proof & Physics Workbench
  * Driven 100% by real deterministic benchmark_summary.json, replay_snapshots.json,
  * real_gpu_calibration.json & real_gpu_eviction.json.
  * Implements RSI-012 deep-cloned immutable snapshots, strict finite-number guards,
@@ -13,7 +13,7 @@
       kicker: "MODELSCOPE AI OPEN 2027 · T3.2 推理经济性",
       meta_sanity: "零共享门禁",
       btn_formulas: "物理公式与守恒律",
-      hero_lead: "当 AI Agent 停顿等工具时，传统缓存把热 KV 误踢出显存；下方实机竞速与实时调参台，直观验证 <code>PhaseGuard-KV</code> 如何稳住尾延迟。",
+      hero_lead: "当 AI Agent 停顿等工具时，传统缓存把热 KV 误踢出显存；点击 10 秒事故导览并下滚核验 <code>PhaseGuard-KV</code> 真机 A100 驱逐实证。",
       hk1_label: "多轮 P95 尾延迟降幅",
       hk2_label: "真机 A100 vLLM 驱逐实证",
       hk3_label: "慢盘 L3 临界带宽与旁路",
@@ -25,13 +25,25 @@
       sig_pin: "TOOL_WAIT 动态软锁 / 剪枝直收",
       sig_l2: "L2 DRAM / PCIe 预取流",
       sig_l3: "L3 NVMe 阻塞读放大",
+      btn_guided_story: "▶ 10 秒看懂完整事故",
+      btn_guided_stop: "■ 退出导览",
+      btn_narrator_next: "下一步：查看真实 A100 + vLLM 驱逐实证 ↓",
       btn_play: "竞速",
       btn_pause: "暂停",
       btn_reset: "重置",
-      wb_tab_sandbox: "交互式推演台 · 实时调参 & L3 倒挂实验",
-      wb_tab_realgpu: "真机 A100 + vLLM 实证",
+      wb_tab_realgpu: "真机 A100 + vLLM 实证与核心机理",
+      wb_tab_sandbox: "交互式物理推演台（亲手验证 L3 倒挂）",
       wb_tab_scope: "时序示波器与帕累托前沿",
-      wb_tab_ledger: "完整基准与代价账本（按需核验）",
+      wb_tab_ledger: "完整消融与诚实代价账本",
+      mech_title: "核心机理：为什么真卡有效且零魔法数",
+      mech1_title: "<code>vLLM</code> 6 方法无侵入插件",
+      mech1_body: "完整实现 <code>evictor_v2.Evictor</code> 契约与有界保护安全阀，<code>0</code> 死锁，随仓 <code>vllm_evictor.py</code> 可直接复用。",
+      mech2_title: "在线阴影价格 λ<sub>L1</sub> 动态软锁",
+      mech2_body: "淘汰静态容量与时长魔法数，按边际价值密度竞争有限 HBM，<code>policies.py</code> 反瘦身 <code>-15.4%</code>。",
+      mech3_title: "第一性原理慢盘准入门",
+      mech3_body: "实测 <code>0.331 GB/s</code> 云盘慢于重算 <code>3.8×</code>，推导 <code>1.094 GB/s</code> 临界线，低于即自动旁路再降 <code>-29.15%</code>。",
+      bridge_to_sb_hint: "想亲手检验 0.331 GB/s 慢盘为何比 GPU 重算慢 3.8×，并一键开启慢盘旁路？",
+      btn_bridge_to_sandbox: "下一步：去推演台亲手拖动 1.094 GB/s 慢盘红线 →",
       sb_title: "交互式物理推演台：拖动参数实时验证 L3 延迟倒挂与容量墙边界",
       sb_note: "默认载入真机 A100-40GB 实测参数（7B · 1.75 GiB 等词元墙 · pd-ssd 0.33 GB/s）· 拖动 L3 带宽跨过临界红线或一键开启「自动旁路慢盘 L3」即时观察延迟翻转。",
       btn_sb_reset: "重置为真机 A100 实测值",
@@ -51,10 +63,10 @@
       sb_bar_l3: "L3 持久层 2-Hop 回读",
       sb_proj_title: "解析物理推演 TTFT P95（锚定仿真/真机实测曲线）",
       sb_proj_gain: "推演 P95 变化",
-      gpu_tab_title: "真机 NVIDIA A100-SXM4-40GB + vLLM 实证：≥95% KV 池驱逐与硬件校准",
-      gpu_tab_note: "两项独立 Vertex AI Spot NVIDIA A100-40GB 实卡实验（Qwen2.5-7B-Instruct BF16 + vLLM 0.6.3.post1）：实装 <code>PhaseGuardEvictor</code> 在受限 KV 池饱和驱逐下正面硬刚原版 <code>LRUEvictor</code>，并完成硬件微基准与双轨误差校准。",
+      gpu_tab_title: "真机 NVIDIA A100-SXM4-40GB + vLLM 实证与核心机理",
+      gpu_tab_note: "在真实 Vertex AI Spot NVIDIA A100-40GB（Qwen2.5-7B-Instruct BF16 + vLLM 0.6.3.post1）上以 <code>PhaseGuardEvictor</code> 在 100% 受限 KV 池饱和驱逐下正面硬刚原版 <code>LRUEvictor</code>，并公开三项零魔法数核心机理与硬件微基准校准。",
       gpu_evict_title: "实卡 ≥95% KV 池驱逐正面实证（Stock vLLM LRUEvictor vs PhaseGuardEvictor）",
-      gpu_evict_desc: "受限 KV 池（num_gpu_blocks_override=2048 = 1.750 GiB 等词元墙）下运行 4 轮平衡对照三阶段洪峰（8 路暂停 Agent + 32 条 1.375× 背景洪峰 + 队列清空后恢复），对称实测 Agent 恢复延迟、背景副作用与真实前缀命中率。",
+      gpu_evict_desc: "受限 KV 池（2,048 blocks = 1.750 GiB 等词元墙，峰值占用 100.0% / 100.0%）下运行 4 轮平衡对照三阶段洪峰，对称实测 Agent 恢复延迟、热前缀误逐、真实前缀命中率与背景请求副作用。",
       th_evict_engine: "实卡 vLLM 驱逐器",
       th_evict_peak: "峰值 KV 池占用",
       th_evict_cnt: "Agent 误逐 / 填充逐出 / 挽救",
@@ -112,8 +124,8 @@
       paired_desc: "完全相同的 286 条请求流移除全部生命周期钩子后，PhaseGuard-KV 与 S3FIFO-Prefix 严格逐位重合，独立证实收益源自因果生命周期信号。",
       noise_title: "10N · 非理想生命周期信号鲁棒性消融（延迟 / 过期 / 20%–70% 丢包 · 10 组）",
       noise_desc: "模拟真实编排层到推理引擎的 RPC 延迟、过期丢弃与概率丢包，量化 PhaseGuard-KV 在非理想信号下的真实 P95 收益保持率与平滑退化曲线。",
-      gpu_cal_title: "真机硬件微基准（PCIe / pd-ssd / DMA 干扰）与双轨误差校准",
-      gpu_cal_desc: "在 Vertex AI Spot NVIDIA A100-SXM4-40GB（a2-highgpu-1g + 150 GB pd-ssd）实测锁页 PCIe、本地盘与 DMA 干扰，并对照 Run A/B/C 量化仿真器相对加速精度（0.04 pp）与并发连续批排队绝对误差带。",
+      gpu_cal_title: "真机硬件微基准（PCIe / pd-ssd / 0.04 pp 相对校准）",
+      gpu_cal_desc: "在 Vertex AI Spot NVIDIA A100-SXM4-40GB（a2-highgpu-1g + 150 GB pd-ssd）实测锁页 PCIe、本地盘与 DMA 干扰，对照 Run A/B/C 验证相对恢复提速误差仅 0.04 pp，并披露并发连续批排队绝对误差带。",
       th_gpu_run: "真机实验组",
       th_kv_pool: "真实 GPU KV 池",
       th_real_ttft: "真机 Mean / P95",
@@ -152,7 +164,7 @@
       kicker: "MODELSCOPE AI OPEN 2027 · T3.2 INFERENCE ECONOMICS",
       meta_sanity: "Zero-Sharing",
       btn_formulas: "Physics & Invariants",
-      hero_lead: "When an AI Agent pauses for tools, standard caches evict its warm KV out of HBM; race both engines live below and drag real physics sliders to test <code>PhaseGuard-KV</code>.",
+      hero_lead: "When an AI Agent pauses for tools, standard caches evict its warm KV; watch the 10s guided incident story and verify live A100 vLLM proof of <code>PhaseGuard-KV</code>.",
       hk1_label: "Multi-Turn P95 Latency Drop",
       hk2_label: "Live A100 vLLM Eviction Proof",
       hk3_label: "Slow-L3 Crossover & Bypass",
@@ -164,13 +176,25 @@
       sig_pin: "TOOL_WAIT Dynamic Pin / Prune Shed",
       sig_l2: "L2 DRAM / PCIe Prefetch DMA",
       sig_l3: "L3 NVMe Stall & Read Amp",
+      btn_guided_story: "▶ 10s Guided Story",
+      btn_guided_stop: "■ Stop Story",
+      btn_narrator_next: "Next: Live A100 + vLLM Eviction Proof ↓",
       btn_play: "Race",
       btn_pause: "Pause",
       btn_reset: "Reset",
-      wb_tab_sandbox: "Interactive Sandbox · Sliders & L3 Inversion",
-      wb_tab_realgpu: "Live A100 + vLLM Proof",
+      wb_tab_realgpu: "Live A100 + vLLM Proof & Mechanisms",
+      wb_tab_sandbox: "Interactive Physics Sandbox (L3 Inversion)",
       wb_tab_scope: "Oscilloscope & Pareto Frontier",
-      wb_tab_ledger: "Full Benchmark & Cost Ledger",
+      wb_tab_ledger: "Full Ablation & Cost Ledger",
+      mech_title: "Core Mechanisms: Why It Works on Real Silicon with Zero Magic Constants",
+      mech1_title: "Drop-In 6-Method <code>vLLM</code> Plugin",
+      mech1_body: "Implements the full <code>evictor_v2.Evictor</code> contract with a bounded anti-deadlock valve; reusable via <code>vllm_evictor.py</code>.",
+      mech2_title: "Online Shadow-Price λ<sub>L1</sub> Dynamic Pinning",
+      mech2_body: "Replaces static pin ratios &amp; TTLs with marginal value density on HBM; shrinks <code>policies.py</code> by <code>-15.4%</code>.",
+      mech3_title: "First-Principles Slow-Disk Cutoff",
+      mech3_body: "Measured <code>0.331 GB/s</code> SSD is <code>3.8×</code> slower than recompute; below <code>1.094 GB/s</code>, auto-bypass cuts P95 <code>-29.15%</code>.",
+      bridge_to_sb_hint: "Want to test why 0.331 GB/s cloud SSD is 3.8× slower than GPU recompute and toggle Auto-Bypass live?",
+      btn_bridge_to_sandbox: "Next: Drag the 1.094 GB/s Slow-Disk Cutoff Live →",
       sb_title: "Interactive Physics Sandbox: Drag Sliders to Test L3 Latency Inversion & Capacity Walls",
       sb_note: "Pre-loaded with measured A100-40GB constants (7B · 1.75 GiB token-equiv wall · pd-ssd 0.33 GB/s) · Drag L3 bandwidth across the red threshold or toggle Auto-Bypass L3 to watch latency flip live.",
       btn_sb_reset: "Reset to A100 Measured Values",
@@ -190,10 +214,10 @@
       sb_bar_l3: "L3 Persistent 2-Hop Fetch",
       sb_proj_title: "Analytical TTFT P95 Projection (Anchored to Measured Data)",
       sb_proj_gain: "Projected P95 Delta",
-      gpu_tab_title: "Real NVIDIA A100-SXM4-40GB + vLLM Proof: >=95% KV-Pool Eviction & Calibration",
-      gpu_tab_note: "Two live Vertex AI Spot NVIDIA A100-40GB experiments (Qwen2.5-7B-Instruct BF16 + vLLM 0.6.3.post1): head-to-head <code>PhaseGuardEvictor</code> vs stock <code>LRUEvictor</code> under >=95% constrained KV-pool saturation, plus hardware microbenchmarks & calibration.",
+      gpu_tab_title: "Real NVIDIA A100-SXM4-40GB + vLLM Proof & Core Mechanisms",
+      gpu_tab_note: "Live Vertex AI Spot NVIDIA A100-40GB validation (Qwen2.5-7B-Instruct BF16 + vLLM 0.6.3.post1): head-to-head <code>PhaseGuardEvictor</code> vs stock <code>LRUEvictor</code> under 100% constrained KV-pool saturation, core mechanisms, and hardware calibration.",
       gpu_evict_title: "Live A100 >=95% KV-Pool Eviction Proof (Stock vLLM LRUEvictor vs PhaseGuardEvictor)",
-      gpu_evict_desc: "Balanced 4-replicate 3-stage deterministic flood under num_gpu_blocks_override=2048 (1.750 GiB token-equiv wall): 8 paused Agents + 32 unique 1.375x fillers + clean phase barrier, measuring Agent resume latency, filler side-effects, and real prefix hit rate.",
+      gpu_evict_desc: "Balanced 4-replicate 3-stage deterministic flood under 2,048 blocks (1.750 GiB token-equiv wall, 100.0% / 100.0% peak fill): measuring Agent resume latency, evicted agent blocks, real GPU prefix hit rate, and filler side-effects.",
       th_evict_engine: "Live vLLM Evictor",
       th_evict_peak: "Peak KV-Pool Fill",
       th_evict_cnt: "Agent / Filler Evicts / Saves",
@@ -251,8 +275,8 @@
       paired_desc: "Stripping all lifecycle hooks on the exact same 286 requests makes PhaseGuard-KV match S3FIFO-Prefix bit-for-bit, isolating the marginal value of causal signals.",
       noise_title: "10N · Imperfect Lifecycle-Signal Robustness Ablation (Delay / Stale / 20%–70% Drop · 10 Runs)",
       noise_desc: "Models orchestrator-to-engine RPC delay, stale arrival filtering, and packet loss to quantify PhaseGuard-KV P95 gain retention and graceful degradation.",
-      gpu_cal_title: "Real A100 Hardware Microbenchmarks (PCIe / pd-ssd / DMA) & Dual-Track Calibration",
-      gpu_cal_desc: "Measured pinned PCIe H2D/D2H, local pd-ssd I/O, and DMA-vs-decode interference on Vertex AI Spot NVIDIA A100-SXM4-40GB, plus live vLLM (Qwen2.5-7B-Instruct BF16) Run A/B/C calibration.",
+      gpu_cal_title: "Real A100 Hardware Microbenchmarks (PCIe / pd-ssd / 0.04 pp Calibration)",
+      gpu_cal_desc: "Measured pinned PCIe H2D/D2H, local pd-ssd I/O, and DMA interference on Vertex AI Spot NVIDIA A100-SXM4-40GB, verifying 0.04 pp relative speedup calibration against Run A/B/C.",
       th_gpu_run: "Live GPU Run",
       th_kv_pool: "Real GPU KV Pool",
       th_real_ttft: "Real Mean / P95",
@@ -374,8 +398,14 @@
     frameFloat: 0,
     playing: true,
     speed: 1,
-    activeTab: "sandbox",
+    activeTab: "realgpu",
     activeLedgerSubtab: "ablation",
+    guidedStory: {
+      active: false,
+      beat: 0,
+      elapsedMs: 0,
+      finished: false,
+    },
     sandbox: {
       model: "qwen25_7b_bf16",
       l1Gib: 1.75,
@@ -426,6 +456,8 @@
     rightL3VisualScaleGib: 36.0,
     leftL3Overflow: false,
     rightL3Overflow: false,
+    narratorPhase: "",
+    narratorText: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1520,6 +1552,79 @@
       ctx.fillRect(midX - 3, railY, 6, railH);
       ctx.fillStyle = "#FF5A36";
       ctx.fillRect(midX - 3, railY, 6, railH * prog);
+
+      // v4.1 Guided 3-Beat Spotlight Overlay (Clean focus ring + zero overlap with tree/labels!)
+      if (state.guidedStory.active) {
+        const beat = state.guidedStory.beat;
+        const pulse = 0.55 + 0.45 * Math.sin(visualClockMs * 0.008);
+        const drawSpotlightPill = (px, py, text, borderColor, textColor, alignRight = false) => {
+          ctx.save();
+          ctx.font = "700 10px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+          const tw = ctx.measureText(text).width + 16;
+          const bx = alignRight ? px - tw : px;
+          ctx.fillStyle = "rgba(9, 13, 21, 0.94)";
+          ctx.fillRect(bx, py, tw, 20);
+          ctx.strokeStyle = borderColor;
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(bx + 0.5, py + 0.5, tw - 1, 19);
+          ctx.fillStyle = textColor;
+          ctx.textAlign = "left";
+          ctx.fillText(text, bx + 8, py + 13.5);
+          ctx.restore();
+        };
+
+        if (beat === 1) {
+          ctx.fillStyle = "rgba(6, 9, 15, 0.54)";
+          ctx.fillRect(sx, 0, cssW - sx, cssH);
+          ctx.strokeStyle = `rgba(239, 68, 68, ${(0.58 + 0.35 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 2.4;
+          ctx.strokeRect(1.5, 1.5, chamberW - 3, cssH - 3);
+          const lbl1 = state.lang === "zh" ? "① 故障：停顿误逐热前缀撞慢盘" : "1. FAILURE · WARM KV EVICTED TO NVMe";
+          drawSpotlightPill(14, 56, lbl1, "#EF4444", "#FCA5A5", false);
+        } else if (beat === 2) {
+          ctx.fillStyle = "rgba(6, 9, 15, 0.54)";
+          ctx.fillRect(0, 0, sx + spineW, cssH);
+          ctx.strokeStyle = `rgba(56, 189, 248, ${(0.58 + 0.35 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 2.4;
+          ctx.strokeRect(sx + spineW + 1.5, 1.5, chamberW - 3, cssH - 3);
+          const lbl2 = state.lang === "zh" ? "② 解法：λ_L1 动态软锁 + 异步预取" : "2. FIX · λ_L1 PIN SHIELD + ASYNC DMA";
+          drawSpotlightPill(cssW - 14, 56, lbl2, "#38BDF8", "#7DD3FC", true);
+        } else if (beat === 3) {
+          ctx.strokeStyle = `rgba(16, 185, 129, ${(0.65 + 0.35 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 2.5;
+          ctx.strokeRect(sx + 5.5, heroBoxY - 3.5, spineW - 11, heroBoxH + 7);
+          ctx.strokeStyle = `rgba(52, 211, 153, ${(0.25 + 0.2 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 5;
+          ctx.strokeRect(sx + 3, heroBoxY - 6, spineW - 6, heroBoxH + 12);
+          ctx.font = "700 9px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+          ctx.fillStyle = "#6EE7B7";
+          ctx.textAlign = "center";
+          ctx.fillText(state.lang === "zh" ? "③ 尾延迟实证" : "3. P95 WIN", midX, heroBoxY - 12);
+        }
+      }
+    }
+
+    if (stacked && state.guidedStory.active) {
+      const halfH = Math.floor((cssH - 6) / 2);
+      const beat = state.guidedStory.beat;
+      const pulse = 0.55 + 0.45 * Math.sin(visualClockMs * 0.008);
+      if (beat === 1) {
+        ctx.fillStyle = "rgba(6, 9, 15, 0.54)";
+        ctx.fillRect(0, halfH + 6, cssW, cssH - halfH - 6);
+        ctx.strokeStyle = `rgba(239, 68, 68, ${(0.6 + 0.35 * pulse).toFixed(2)})`;
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(1.5, 1.5, cssW - 3, halfH - 3);
+      } else if (beat === 2) {
+        ctx.fillStyle = "rgba(6, 9, 15, 0.54)";
+        ctx.fillRect(0, 0, cssW, halfH);
+        ctx.strokeStyle = `rgba(56, 189, 248, ${(0.6 + 0.35 * pulse).toFixed(2)})`;
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(1.5, halfH + 7.5, cssW - 3, cssH - halfH - 9);
+      } else if (beat === 3) {
+        ctx.strokeStyle = `rgba(16, 185, 129, ${(0.65 + 0.35 * pulse).toFixed(2)})`;
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(1.5, halfH + 7.5, cssW - 3, 46);
+      }
     }
 
     ctx.restore();
@@ -1576,6 +1681,7 @@
       el.className = "btn-bookmark";
       el.textContent = state.lang === "zh" ? b.zh : b.en;
       el.addEventListener("click", () => {
+        stopGuidedStory({ silent: true });
         setFrameIndex(b.idx);
       });
       bmWrap.appendChild(el);
@@ -2412,6 +2518,249 @@
     return bestIdx;
   }
 
+  function findGuidedBeats() {
+    const snap = getRegimeSnap();
+    if (!snap || !snap.timelines) return { beat1: 0, beat2: 0, beat3: 0 };
+    const baseFrames = snap.timelines[state.baselinePolicy] || [];
+    const primFrames = snap.timelines[state.primaryPolicy] || [];
+    const n = primFrames.length;
+    if (n < 5) return { beat1: 0, beat2: 0, beat3: 0 };
+
+    // Beat 1: Peak baseline L3 NVMe stall frame (real physical failure moment)
+    let beat1 = Math.floor(n * 0.65);
+    let maxStall = -1;
+    for (let i = 0; i < n; i++) {
+      const s = numOr(baseFrames[i]?.l3_stall_ms, 0);
+      if (s > maxStall) {
+        maxStall = s;
+        beat1 = i;
+      }
+    }
+
+    // Beat 2: Active soft-pin + async DMA prefetch frame closest to/after Beat 1 (or strongest pin/prefetch frame)
+    let beat2 = -1;
+    for (let i = beat1; i < Math.min(n, beat1 + 12); i++) {
+      if (numOr(primFrames[i]?.prefetch_blocks, 0) > 0 && numOr(primFrames[i]?.l1_pinned_gib, 0) > 0.2) {
+        beat2 = i;
+        break;
+      }
+    }
+    if (beat2 < 0) {
+      let bestScore = -1;
+      for (let i = Math.floor(n * 0.25); i < n; i++) {
+        const pf = numOr(primFrames[i]?.prefetch_blocks, 0);
+        const pin = numOr(primFrames[i]?.l1_pinned_gib, 0);
+        const shed = numOr(primFrames[i]?.shed_blocks, 0);
+        const sc = (pin > 0.2 ? 120 : 0) + pf * 2 + shed * 1.5;
+        if (sc > bestScore) {
+          bestScore = sc;
+          beat2 = i;
+        }
+      }
+    }
+    if (beat2 < 0) beat2 = Math.min(n - 1, beat1 + 1);
+
+    // Beat 3: Peak P95 divergence frame at or after Beat 2 (monotonic timeline progression!)
+    const crisisIdx = findCrisisStartFrame();
+    const beat3 = Math.max(beat2, crisisIdx);
+    return { beat1, beat2, beat3 };
+  }
+
+  function updateGuidedButton() {
+    const btn = $("btn-guided-story");
+    if (!btn) return;
+    if (state.guidedStory.active) {
+      btn.classList.add("is-running");
+      const baseLbl = I18N[state.lang].btn_guided_stop;
+      btn.textContent = `${baseLbl} (${state.guidedStory.beat}/3)`;
+    } else {
+      btn.classList.remove("is-running");
+      btn.textContent = I18N[state.lang].btn_guided_story;
+    }
+  }
+
+  function renderCausalNarrator(leftFr, rightFr) {
+    const bar = $("causal-narrator-bar");
+    const pill = $("narrator-phase-pill");
+    const txt = $("narrator-text");
+    const bridgeBtn = $("btn-narrator-next");
+    const progFill = $("narrator-progress-fill");
+    if (!bar || !pill || !txt) return;
+
+    const baseP95 = getFiniteRunningP95(leftFr);
+    const primP95 = getFiniteRunningP95(rightFr);
+    const stallMs = numOr(leftFr?.l3_stall_ms, 0);
+    const baseL3 = numOr(leftFr?.cumulative_l3_read_gib, 0);
+    const primL3 = numOr(rightFr?.cumulative_l3_read_gib, 0);
+    const primPin = numOr(rightFr?.l1_pinned_gib, 0);
+    const primPf = numOr(rightFr?.prefetch_blocks, 0);
+    const primShed = numOr(rightFr?.shed_blocks, 0);
+    const deltaPct = baseP95 !== null && primP95 !== null && baseP95 > 0
+      ? ((baseP95 - primP95) / baseP95) * 100
+      : 0;
+
+    bar.classList.remove("phase-warmup", "phase-crisis", "phase-recovery", "phase-guided", "beat-1", "beat-2", "beat-3");
+
+    let phaseText = "";
+    let bodyText = "";
+    let showBridge = false;
+
+    if (state.guidedStory.active) {
+      const beat = state.guidedStory.beat;
+      bar.classList.add("phase-guided", `beat-${beat}`);
+      const pctProg = Math.max(4, Math.min(100, (state.guidedStory.elapsedMs / 10000) * 100));
+      if (progFill) progFill.style.width = `${pctProg.toFixed(1)}%`;
+
+      if (beat === 1) {
+        phaseText = state.lang === "zh" ? "导览 1/3 · 故障" : "TOUR 1/3 · CRISIS";
+        const stallNote = stallMs > 1 ? `（+${fmtNum(stallMs, 0)} ms）` : "";
+        const stallNoteEn = stallMs > 1 ? ` (+${fmtNum(stallMs, 0)} ms)` : "";
+        bodyText = state.lang === "zh"
+          ? `① 故障：停顿期间热前缀被挤出显存，左舱 ${state.baselinePolicy} 恢复被迫撞慢盘${stallNote}`
+          : `1. Crisis: During tool wait, ${state.baselinePolicy} evicts warm KV onto slow NVMe${stallNoteEn}.`;
+      } else if (beat === 2) {
+        phaseText = state.lang === "zh" ? "导览 2/3 · 解法" : "TOUR 2/3 · FIX";
+        const pfPartZh = primPf > 0 ? ` + 异步预取 +${primPf} 块` : " + 异步 PCIe 预取";
+        const pfPartEn = primPf > 0 ? ` + async DMA (+${primPf} blks)` : " + async PCIe prefetch";
+        bodyText = state.lang === "zh"
+          ? `② 解法：识别 TOOL_WAIT 态，按在线阴影价格 λ_L1 软锁（${fmtNum(primPin, 2)} GiB）${pfPartZh}`
+          : `2. Fix: Detects TOOL_WAIT, soft-pins via λ_L1 (${fmtNum(primPin, 2)} GiB)${pfPartEn}.`;
+      } else {
+        phaseText = state.lang === "zh" ? "导览 3/3 · 实证" : "TOUR 3/3 · PROOF";
+        showBridge = true;
+        bodyText = state.lang === "zh"
+          ? `③ 结果：右舱尾延迟稳在 ${fmtNum(primP95, 1)} ms，较左舱（${fmtNum(baseP95, 1)} ms）压降 ${fmtNum(Math.abs(deltaPct), 1)}%`
+          : `3. Result: Right P95 holds ${fmtNum(primP95, 1)} ms vs ${fmtNum(baseP95, 1)} ms (-${fmtNum(Math.abs(deltaPct), 1)}%).`;
+      }
+    } else {
+      if (progFill) progFill.style.width = "0%";
+      if (stallMs > 5 || (numOr(leftFr?.l3_hit_blocks, 0) > 0 && baseL3 > primL3 + 0.5)) {
+        bar.classList.add("phase-crisis");
+        phaseText = state.lang === "zh" ? "② 故障爆发" : "2. CRISIS";
+        const stallTxt = stallMs > 1 ? `（+${fmtNum(stallMs, 0)} ms）` : "";
+        const stallTxtEn = stallMs > 1 ? ` (+${fmtNum(stallMs, 0)} ms)` : "";
+        bodyText = state.lang === "zh"
+          ? `Agent 等工具期间，左舱 ${state.baselinePolicy} 误将热 KV 逐出撞慢盘${stallTxt}，右舱软锁守住 ${fmtNum(primPin, 2)} GiB`
+          : `During tool wait, ${state.baselinePolicy} evicts warm KV to NVMe${stallTxtEn}; right soft-pins ${fmtNum(primPin, 2)} GiB.`;
+      } else if (deltaPct >= 3 || primPf > 0 || baseL3 > primL3 + 0.25) {
+        bar.classList.add("phase-recovery");
+        phaseText = state.lang === "zh" ? "③ 恢复验证" : "3. RECOVERY";
+        if (primPf > 0 && baseP95 !== null && primP95 !== null && deltaPct >= 3) {
+          bodyText = state.lang === "zh"
+            ? `工具返回异步 PCIe 预取 +${primPf} 块就绪，右舱 P95 稳在 ${fmtNum(primP95, 1)} ms，较左舱（${fmtNum(baseP95, 1)} ms）压降 ${fmtNum(deltaPct, 1)}%`
+            : `Async PCIe prefetches +${primPf} blks on resume; right P95 holds ${fmtNum(primP95, 1)} ms vs ${fmtNum(baseP95, 1)} ms (-${fmtNum(deltaPct, 1)}%).`;
+        } else if (primShed > 0 && baseP95 !== null && primP95 !== null && deltaPct >= 3) {
+          bodyText = state.lang === "zh"
+            ? `右舱剪枝直收 ${primShed} 块废弃 KV，尾延迟稳在 ${fmtNum(primP95, 1)} ms，较左舱（${fmtNum(baseP95, 1)} ms）压降 ${fmtNum(deltaPct, 1)}%`
+            : `Right sheds ${primShed} pruned blocks directly; P95 holds ${fmtNum(primP95, 1)} ms vs ${fmtNum(baseP95, 1)} ms (-${fmtNum(deltaPct, 1)}%).`;
+        } else if (baseP95 !== null && primP95 !== null && deltaPct >= 3) {
+          bodyText = state.lang === "zh"
+            ? `动态软锁与预取避开慢盘排队（L3 ${fmtNum(primL3, 2)} vs ${fmtNum(baseL3, 2)} GiB），右舱 P95 稳在 ${fmtNum(primP95, 1)} ms（-${fmtNum(deltaPct, 1)}%）`
+            : `Pinning + prefetch avoid NVMe queuing (L3 ${fmtNum(primL3, 2)} vs ${fmtNum(baseL3, 2)} GiB); right P95 ${fmtNum(primP95, 1)} ms (-${fmtNum(deltaPct, 1)}%).`;
+        } else {
+          bodyText = state.lang === "zh"
+            ? `冷尾部决定共同 P95（${fmtNum(primP95, 1)} ms），右舱仍将慢盘读出从 ${fmtNum(baseL3, 2)} GiB 压降至 ${fmtNum(primL3, 2)} GiB`
+            : `Cold tail sets shared P95 (${fmtNum(primP95, 1)} ms); right still trims L3 reads from ${fmtNum(baseL3, 2)} to ${fmtNum(primL3, 2)} GiB.`;
+        }
+      } else {
+        bar.classList.add("phase-warmup");
+        phaseText = state.lang === "zh" ? "① 预热期" : "1. WARMUP";
+        if (primShed > 0) {
+          bodyText = state.lang === "zh"
+            ? `共享前缀写入 HBM，右舱捕获剪枝事件即时回收 ${primShed} 块私有死 KV`
+            : `Shared prefixes warm HBM; right sheds ${primShed} pruned dead blocks immediately.`;
+        } else {
+          const p95Part = primP95 !== null ? `（当前 P95 ${fmtNum(primP95, 0)} ms）` : "";
+          const p95PartEn = primP95 !== null ? ` (current P95 ${fmtNum(primP95, 0)} ms)` : "";
+          bodyText = state.lang === "zh"
+            ? `共享系统前缀写入 HBM，两策略尚未撞上 8 GiB 容量墙${p95Part}`
+            : `Shared system prefixes fill HBM before hitting the 8 GiB wall${p95PartEn}.`;
+        }
+      }
+    }
+
+    pill.textContent = phaseText;
+    txt.textContent = bodyText;
+    if (bridgeBtn) {
+      bridgeBtn.hidden = !showBridge;
+      bridgeBtn.textContent = I18N[state.lang].btn_narrator_next;
+    }
+    lastRenderStats.narratorPhase = phaseText;
+    lastRenderStats.narratorText = bodyText;
+  }
+
+  function applyGuidedBeat(beatNum, { resetElapsed = false } = {}) {
+    if (![1, 2, 3].includes(beatNum)) return false;
+    const beats = findGuidedBeats();
+    const targetFrame = beatNum === 1 ? beats.beat1 : beatNum === 2 ? beats.beat2 : beats.beat3;
+    state.playing = false;
+    state.guidedStory.active = true;
+    state.guidedStory.beat = beatNum;
+    state.guidedStory.finished = false;
+    if (resetElapsed) {
+      state.guidedStory.elapsedMs = beatNum === 1 ? 0 : beatNum === 2 ? 3200 : 6400;
+    }
+    updatePlayButtons();
+    updateGuidedButton();
+    setFrameIndex(targetFrame, { snapSmooth: true });
+    return true;
+  }
+
+  function startGuidedStory() {
+    if (!replayData) return false;
+    return applyGuidedBeat(1, { resetElapsed: true });
+  }
+
+  function stopGuidedStory({ silent = false } = {}) {
+    if (!state.guidedStory.active) return false;
+    state.guidedStory.active = false;
+    state.guidedStory.beat = 0;
+    state.guidedStory.elapsedMs = 0;
+    state.guidedStory.finished = false;
+    updateGuidedButton();
+    if (!silent) {
+      renderDynamicFrame();
+    }
+    return true;
+  }
+
+  function jumpToWorkbenchTab(tabKey) {
+    switchWorkbenchTab(tabKey);
+    const nav = $("workbench-tabs");
+    if (nav) {
+      const y = Math.max(0, Math.floor(nav.getBoundingClientRect().top + window.scrollY - 8));
+      window.scrollTo({ top: y, behavior: "smooth" });
+    }
+  }
+
+  function syncRegimeScrollHints() {
+    const wrap = $("regime-scroll-wrap");
+    const strip = $("regime-tabs");
+    if (!wrap || !strip) return;
+    const maxScroll = strip.scrollWidth - strip.clientWidth;
+    if (maxScroll <= 2) {
+      wrap.classList.remove("can-scroll-left", "can-scroll-right");
+      return;
+    }
+    wrap.classList.toggle("can-scroll-left", strip.scrollLeft > 4);
+    wrap.classList.toggle("can-scroll-right", strip.scrollLeft < maxScroll - 4);
+  }
+
+  function scrollActiveRegimeIntoView() {
+    const strip = $("regime-tabs");
+    if (!strip) return;
+    if (window.innerWidth <= 760) {
+      const activeBtn = strip.querySelector(".seg-btn.active");
+      if (activeBtn) {
+        const targetLeft = Math.max(0, activeBtn.offsetLeft - (strip.clientWidth - activeBtn.offsetWidth) / 2);
+        strip.scrollLeft = targetLeft;
+      }
+    } else {
+      strip.scrollLeft = 0;
+    }
+    syncRegimeScrollHints();
+  }
+
   function renderHeroKpis() {
     const mixRl = getAblationRow("mixed_production_diurnal", "RadixLRU");
     const mixPg = getAblationRow("mixed_production_diurnal", "PhaseGuard-KV");
@@ -2785,11 +3134,13 @@
     const kpiWrap = $("gpu-evict-kpis");
     const tbody = $("gpu-evict-tbody");
     const scopeEl = $("gpu-evict-scope");
-    if (!kpiWrap || !tbody || !scopeEl) return;
+    if (!tbody || !scopeEl) return;
 
     const agg = realGpuEvictData?.aggregate;
     if (!agg || !agg.stock_lru || !agg.phaseguard || !agg.comparison) {
-      kpiWrap.innerHTML = `<div class="cal-kpi-cell"><span class="cal-kpi-label">STATUS</span><span class="cal-kpi-val na-val">PENDING</span><span class="cal-kpi-sub">real_gpu_eviction.json loading</span></div>`;
+      if (kpiWrap) {
+        kpiWrap.innerHTML = `<div class="cal-kpi-cell"><span class="cal-kpi-label">STATUS</span><span class="cal-kpi-val na-val">PENDING</span><span class="cal-kpi-sub">real_gpu_eviction.json loading</span></div>`;
+      }
       tbody.innerHTML = `<tr><td colspan="7" class="num verdict-na">N/A</td></tr>`;
       scopeEl.textContent = state.lang === "zh" ? "正在载入真机 A100 ≥95% KV 池驱逐实验数据。" : "Loading live A100 >=95% KV-pool eviction dataset.";
       return;
@@ -2800,66 +3151,68 @@
     const cmp = agg.comparison;
     const wc = realGpuEvictData.workload_config || {};
 
-    const kpis = state.lang === "zh"
-      ? [
-          {
-            label: "受限 KV 池峰值占用 (2,048 blk)",
-            val: `${fmtNum(st.peak_kv_pool_filled_pct_mean, 1)}% / ${fmtNum(pg.peak_kv_pool_filled_pct_mean, 1)}%`,
-            sub: `num_gpu_blocks_override=${wc.num_gpu_blocks_override || 2048}（1.750 GiB 等词元墙，触发真实物理块驱逐）`,
-          },
-          {
-            label: "Agent 热前缀误逐 (Stock → PG)",
-            val: `${Math.round(st.agent_prefix_evictions_mean)} → ${Math.round(pg.agent_prefix_evictions_mean)} 块`,
-            sub: `PhaseGuard 软锁挽救 ${Math.round(pg.protected_saves_mean)} 次驱逐，0 次保护块被抢占`,
-            accent: true,
-          },
-          {
-            label: "Agent 恢复步 TTFT (P50 / P95)",
-            val: `${cmp.agent_resume_p50_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.agent_resume_p50_delta_pct, 1)}% / ${cmp.agent_resume_p95_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.agent_resume_p95_delta_pct, 1)}%`,
-            sub: `P95 ${fmtNum(st.agent_resume_p95_ms, 1)} → ${fmtNum(pg.agent_resume_p95_ms, 1)} ms（4 轮平衡对照均值）`,
-            accent: true,
-          },
-          {
-            label: "诚实副作用：背景噪声 P50 / P95",
-            val: `${cmp.bg_filler_p50_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.bg_filler_p50_delta_pct, 1)}% / ${cmp.bg_filler_p95_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.bg_filler_p95_delta_pct, 1)}%`,
-            sub: `背景填充 P95 ${fmtNum(st.bg_filler_p95_ms, 1)} → ${fmtNum(pg.bg_filler_p95_ms, 1)} ms · 总吞吐 ${cmp.throughput_delta_pct >= 0 ? "+" : ""}${fmtNum(cmp.throughput_delta_pct, 1)}%`,
-          },
-        ]
-      : [
-          {
-            label: "Constrained KV-Pool Peak Fill (2,048 blk)",
-            val: `${fmtNum(st.peak_kv_pool_filled_pct_mean, 1)}% / ${fmtNum(pg.peak_kv_pool_filled_pct_mean, 1)}%`,
-            sub: `num_gpu_blocks_override=${wc.num_gpu_blocks_override || 2048} (1.750 GiB token-equiv wall, real block evictions)`,
-          },
-          {
-            label: "Agent Prefix Evictions (Stock -> PG)",
-            val: `${Math.round(st.agent_prefix_evictions_mean)} -> ${Math.round(pg.agent_prefix_evictions_mean)} blks`,
-            sub: `PhaseGuard saved ${Math.round(pg.protected_saves_mean)} evictions with 0 protected preemptions`,
-            accent: true,
-          },
-          {
-            label: "Agent Resume TTFT (P50 / P95)",
-            val: `${cmp.agent_resume_p50_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.agent_resume_p50_delta_pct, 1)}% / ${cmp.agent_resume_p95_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.agent_resume_p95_delta_pct, 1)}%`,
-            sub: `P95 ${fmtNum(st.agent_resume_p95_ms, 1)} -> ${fmtNum(pg.agent_resume_p95_ms, 1)} ms (balanced 4-run mean)`,
-            accent: true,
-          },
-          {
-            label: "Honest Side-Effect: Filler P50 / P95",
-            val: `${cmp.bg_filler_p50_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.bg_filler_p50_delta_pct, 1)}% / ${cmp.bg_filler_p95_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.bg_filler_p95_delta_pct, 1)}%`,
-            sub: `Background P95 ${fmtNum(st.bg_filler_p95_ms, 1)} -> ${fmtNum(pg.bg_filler_p95_ms, 1)} ms · Throughput ${cmp.throughput_delta_pct >= 0 ? "+" : ""}${fmtNum(cmp.throughput_delta_pct, 1)}%`,
-          },
-        ];
+    if (kpiWrap) {
+      const kpis = state.lang === "zh"
+        ? [
+            {
+              label: "受限 KV 池峰值占用 (2,048 blk)",
+              val: `${fmtNum(st.peak_kv_pool_filled_pct_mean, 1)}% / ${fmtNum(pg.peak_kv_pool_filled_pct_mean, 1)}%`,
+              sub: `num_gpu_blocks_override=${wc.num_gpu_blocks_override || 2048}（1.750 GiB 等词元墙，触发真实物理块驱逐）`,
+            },
+            {
+              label: "Agent 热前缀误逐 (Stock → PG)",
+              val: `${Math.round(st.agent_prefix_evictions_mean)} → ${Math.round(pg.agent_prefix_evictions_mean)} 块`,
+              sub: `PhaseGuard 软锁挽救 ${Math.round(pg.protected_saves_mean)} 次驱逐，0 次保护块被抢占`,
+              accent: true,
+            },
+            {
+              label: "Agent 恢复步 TTFT (P50 / P95)",
+              val: `${cmp.agent_resume_p50_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.agent_resume_p50_delta_pct, 1)}% / ${cmp.agent_resume_p95_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.agent_resume_p95_delta_pct, 1)}%`,
+              sub: `P95 ${fmtNum(st.agent_resume_p95_ms, 1)} → ${fmtNum(pg.agent_resume_p95_ms, 1)} ms（4 轮平衡对照均值）`,
+              accent: true,
+            },
+            {
+              label: "诚实副作用：背景噪声 P50 / P95",
+              val: `${cmp.bg_filler_p50_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.bg_filler_p50_delta_pct, 1)}% / ${cmp.bg_filler_p95_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.bg_filler_p95_delta_pct, 1)}%`,
+              sub: `背景填充 P95 ${fmtNum(st.bg_filler_p95_ms, 1)} → ${fmtNum(pg.bg_filler_p95_ms, 1)} ms · 总吞吐 ${cmp.throughput_delta_pct >= 0 ? "+" : ""}${fmtNum(cmp.throughput_delta_pct, 1)}%`,
+            },
+          ]
+        : [
+            {
+              label: "Constrained KV-Pool Peak Fill (2,048 blk)",
+              val: `${fmtNum(st.peak_kv_pool_filled_pct_mean, 1)}% / ${fmtNum(pg.peak_kv_pool_filled_pct_mean, 1)}%`,
+              sub: `num_gpu_blocks_override=${wc.num_gpu_blocks_override || 2048} (1.750 GiB token-equiv wall, real block evictions)`,
+            },
+            {
+              label: "Agent Prefix Evictions (Stock -> PG)",
+              val: `${Math.round(st.agent_prefix_evictions_mean)} -> ${Math.round(pg.agent_prefix_evictions_mean)} blks`,
+              sub: `PhaseGuard saved ${Math.round(pg.protected_saves_mean)} evictions with 0 protected preemptions`,
+              accent: true,
+            },
+            {
+              label: "Agent Resume TTFT (P50 / P95)",
+              val: `${cmp.agent_resume_p50_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.agent_resume_p50_delta_pct, 1)}% / ${cmp.agent_resume_p95_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.agent_resume_p95_delta_pct, 1)}%`,
+              sub: `P95 ${fmtNum(st.agent_resume_p95_ms, 1)} -> ${fmtNum(pg.agent_resume_p95_ms, 1)} ms (balanced 4-run mean)`,
+              accent: true,
+            },
+            {
+              label: "Honest Side-Effect: Filler P50 / P95",
+              val: `${cmp.bg_filler_p50_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.bg_filler_p50_delta_pct, 1)}% / ${cmp.bg_filler_p95_delta_pct > 0 ? "+" : ""}${fmtNum(cmp.bg_filler_p95_delta_pct, 1)}%`,
+              sub: `Background P95 ${fmtNum(st.bg_filler_p95_ms, 1)} -> ${fmtNum(pg.bg_filler_p95_ms, 1)} ms · Throughput ${cmp.throughput_delta_pct >= 0 ? "+" : ""}${fmtNum(cmp.throughput_delta_pct, 1)}%`,
+            },
+          ];
 
-    kpiWrap.innerHTML = kpis
-      .map(
-        (k) => `
-      <div class="cal-kpi-cell ${k.accent ? "cal-kpi-accent" : ""}">
-        <span class="cal-kpi-label">${k.label}</span>
-        <span class="cal-kpi-val">${k.val}</span>
-        <span class="cal-kpi-sub">${k.sub}</span>
-      </div>`
-      )
-      .join("");
+      kpiWrap.innerHTML = kpis
+        .map(
+          (k) => `
+        <div class="cal-kpi-cell ${k.accent ? "cal-kpi-accent" : ""}">
+          <span class="cal-kpi-label">${k.label}</span>
+          <span class="cal-kpi-val">${k.val}</span>
+          <span class="cal-kpi-sub">${k.sub}</span>
+        </div>`
+        )
+        .join("");
+    }
 
     // Visual-First Horizontal Comparison Bars (Stock LRUEvictor vs PhaseGuardEvictor)
     const barsWrap = $("gpu-evict-bars");
@@ -2998,6 +3351,10 @@
     const twoTierRl = cross?.two_tier_l3_bypass_radix_lru?.ttft_p95_ms;
     const twoTierPg = cross?.two_tier_l3_bypass_phaseguard?.ttft_p95_ms;
 
+    const relErrPp = isNum(rel?.real_wall_vs_nocache_resume_speedup_pct) && isNum(rel?.sim_wall_vs_nocache_resume_speedup_pct)
+      ? Math.abs(rel.real_wall_vs_nocache_resume_speedup_pct - rel.sim_wall_vs_nocache_resume_speedup_pct)
+      : null;
+
     const kpis = state.lang === "zh"
       ? [
           {
@@ -3011,9 +3368,9 @@
             sub: `GCP 150 GB pd-ssd（7B 块回读比重算慢 ${fmtNum(l3SlowX, 1)}×，触发 L3 旁路）`,
           },
           {
-            label: "后台 H2D DMA → 解码实测干扰",
-            val: `${isNum(dmaPct) ? (dmaPct >= 0 ? "+" : "") + dmaPct.toFixed(2) + "%" : "--"}`,
-            sub: "饱和 H2D 拷贝与 7B BF16 Decode 并发竞争的真机实测系数",
+            label: "相对校准误差 · DMA 干扰",
+            val: `${fmtNum(relErrPp, 2)} pp · ${isNum(dmaPct) ? (dmaPct >= 0 ? "+" : "") + dmaPct.toFixed(2) + "%" : "--"}`,
+            sub: `真机恢复提速 ${fmtNum(rel?.real_wall_vs_nocache_resume_speedup_pct, 2)}% vs 仿真 ${fmtNum(rel?.sim_wall_vs_nocache_resume_speedup_pct, 2)}%`,
           },
           {
             label: "第一性原理门控 2-Tier 推演 (7B)",
@@ -3034,9 +3391,9 @@
             sub: `GCP 150 GB pd-ssd (${fmtNum(l3SlowX, 1)}x slower than 7B recompute -> L3 bypass)`,
           },
           {
-            label: "Measured H2D DMA -> Decode Interference",
-            val: `${isNum(dmaPct) ? (dmaPct >= 0 ? "+" : "") + dmaPct.toFixed(2) + "%" : "--"}`,
-            sub: "Concurrent pinned H2D flood slowdown on 7B BF16 decode proxy",
+            label: "Relative Calibration · DMA Drag",
+            val: `${fmtNum(relErrPp, 2)} pp · ${isNum(dmaPct) ? (dmaPct >= 0 ? "+" : "") + dmaPct.toFixed(2) + "%" : "--"}`,
+            sub: `Live resume speedup ${fmtNum(rel?.real_wall_vs_nocache_resume_speedup_pct, 2)}% vs Sim ${fmtNum(rel?.sim_wall_vs_nocache_resume_speedup_pct, 2)}%`,
           },
           {
             label: "Fetch-vs-Recompute Gated 2-Tier (7B)",
@@ -3280,6 +3637,7 @@
       syncSmoothLevelsToFrame(leftFr, rightFr);
     }
 
+    renderCausalNarrator(leftFr, rightFr);
     renderTimelineSvg();
     renderLiveRaceBars();
     renderRaceCanvas();
@@ -3295,7 +3653,21 @@
     const n = snap.timelines[state.primaryPolicy].length;
     if (n === 0) return;
 
-    if (state.playing && !state.modalOpen && n > 1) {
+    if (state.guidedStory.active && !state.modalOpen && !state.guidedStory.finished) {
+      state.guidedStory.elapsedMs = Math.min(10000, state.guidedStory.elapsedMs + dtMs);
+      const nextBeat = state.guidedStory.elapsedMs < 3200 ? 1 : state.guidedStory.elapsedMs < 6400 ? 2 : 3;
+      if (nextBeat !== state.guidedStory.beat) {
+        applyGuidedBeat(nextBeat, { resetElapsed: false });
+      } else {
+        const progFill = $("narrator-progress-fill");
+        if (progFill) {
+          progFill.style.width = `${Math.max(4, Math.min(100, (state.guidedStory.elapsedMs / 10000) * 100)).toFixed(1)}%`;
+        }
+      }
+      if (state.guidedStory.elapsedMs >= 10000) {
+        state.guidedStory.finished = true;
+      }
+    } else if (state.playing && !state.modalOpen && !state.guidedStory.active && n > 1) {
       if (landingHoldMs > 0 && !externalClockMode) {
         landingHoldMs = Math.max(0, landingHoldMs - dtMs);
       } else {
@@ -3308,6 +3680,9 @@
         const nextIdx = Math.floor(state.frameFloat);
         if (nextIdx !== state.frameIndex) {
           state.frameIndex = nextIdx;
+          const lf = snap.timelines[state.baselinePolicy][nextIdx];
+          const rf = snap.timelines[state.primaryPolicy][nextIdx];
+          renderCausalNarrator(lf, rf);
           renderTimelineSvg();
           renderLiveRaceBars();
         }
@@ -3354,6 +3729,7 @@
       btn.textContent = REGIME_LABELS[regime][state.lang];
       btn.addEventListener("click", () => {
         if (state.regime === regime) return;
+        stopGuidedStory({ silent: true });
         state.regime = regime;
         const startIdx = findCrisisStartFrame();
         state.frameIndex = startIdx;
@@ -3365,6 +3741,8 @@
       });
       wrap.appendChild(btn);
     });
+    scrollActiveRegimeIntoView();
+    requestAnimationFrame(() => scrollActiveRegimeIntoView());
   }
 
   function renderTableFilterOptions() {
@@ -3396,6 +3774,7 @@
     });
     $("btn-lang-toggle").textContent = state.lang === "zh" ? "EN" : "中文";
     updatePlayButtons();
+    updateGuidedButton();
     renderRegimeTabs();
     renderTableFilterOptions();
     renderAll();
@@ -3517,6 +3896,7 @@
     });
 
     $("primary-policy-select").addEventListener("change", (e) => {
+      stopGuidedStory({ silent: true });
       state.primaryPolicy = e.target.value;
       resetFxLastFrames();
       renderHeroReadouts();
@@ -3524,6 +3904,7 @@
     });
 
     $("baseline-policy-select").addEventListener("change", (e) => {
+      stopGuidedStory({ silent: true });
       state.baselinePolicy = e.target.value;
       resetFxLastFrames();
       renderRaceBookmarksAndPips();
@@ -3531,29 +3912,63 @@
       renderDynamicFrame();
     });
 
+    if ($("btn-guided-story")) {
+      $("btn-guided-story").addEventListener("click", () => {
+        if (state.guidedStory.active) stopGuidedStory();
+        else startGuidedStory();
+      });
+    }
+
+    if ($("btn-narrator-next")) {
+      $("btn-narrator-next").addEventListener("click", () => {
+        stopGuidedStory({ silent: true });
+        renderDynamicFrame();
+        jumpToWorkbenchTab("realgpu");
+      });
+    }
+
+    if ($("btn-bridge-to-sandbox")) {
+      $("btn-bridge-to-sandbox").addEventListener("click", () => {
+        jumpToWorkbenchTab("sandbox");
+      });
+    }
+
+    if ($("regime-tabs")) {
+      $("regime-tabs").addEventListener("scroll", syncRegimeScrollHints, { passive: true });
+    }
+
     $("btn-play").addEventListener("click", () => {
+      stopGuidedStory({ silent: true });
       state.playing = !state.playing;
       updatePlayButtons();
+      renderDynamicFrame();
     });
 
     $("race-canvas").addEventListener("click", () => {
+      if (state.guidedStory.active) {
+        stopGuidedStory();
+        return;
+      }
       state.playing = !state.playing;
       updatePlayButtons();
     });
 
     $("btn-step-prev").addEventListener("click", () => {
+      stopGuidedStory({ silent: true });
       state.playing = false;
       updatePlayButtons();
       setFrameIndex(state.frameIndex - 1);
     });
 
     $("btn-step-next").addEventListener("click", () => {
+      stopGuidedStory({ silent: true });
       state.playing = false;
       updatePlayButtons();
       setFrameIndex(state.frameIndex + 1);
     });
 
     $("btn-reset").addEventListener("click", () => {
+      stopGuidedStory({ silent: true });
       resetFxLastFrames();
       setFrameIndex(0);
     });
@@ -3565,6 +3980,7 @@
     });
 
     $("timeline-scrubber").addEventListener("input", (e) => {
+      stopGuidedStory({ silent: true });
       state.playing = false;
       updatePlayButtons();
       setFrameIndex(Number(e.target.value));
@@ -3660,22 +4076,29 @@
       if (tag === "INPUT" || tag === "SELECT" || tag === "BUTTON" || tag === "TEXTAREA") return;
       if (e.key === " ") {
         e.preventDefault();
+        stopGuidedStory({ silent: true });
         state.playing = !state.playing;
         updatePlayButtons();
+        renderDynamicFrame();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
+        stopGuidedStory({ silent: true });
         state.playing = false;
         updatePlayButtons();
         setFrameIndex(state.frameIndex + 1);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
+        stopGuidedStory({ silent: true });
         state.playing = false;
         updatePlayButtons();
         setFrameIndex(state.frameIndex - 1);
       }
     });
 
-    window.addEventListener("resize", () => renderRaceCanvas());
+    window.addEventListener("resize", () => {
+      renderRaceCanvas();
+      scrollActiveRegimeIntoView();
+    });
   }
 
   // RSI-012 deep-cloned immutable snapshot + strictly validated public control API for E2E & 30fps capture
@@ -3704,6 +4127,7 @@
     ) {
       return false;
     }
+    stopGuidedStory({ silent: true });
     state.regime = regimeName;
     state.frameIndex = 0;
     state.frameFloat = 0;
@@ -3753,6 +4177,7 @@
     },
     setPlaying(flag) {
       if (typeof flag !== "boolean") return false;
+      if (flag) stopGuidedStory({ silent: true });
       state.playing = flag;
       updatePlayButtons();
       return true;
@@ -3789,6 +4214,16 @@
     },
     setFrame: setFrameValidated,
     setFrameIndex: setFrameValidated,
+    startGuidedStory() {
+      return startGuidedStory();
+    },
+    stopGuidedStory() {
+      return stopGuidedStory();
+    },
+    setGuidedBeat(beatNum) {
+      if (typeof beatNum !== "number" || !Number.isInteger(beatNum) || beatNum < 1 || beatNum > 3) return false;
+      return applyGuidedBeat(beatNum, { resetElapsed: true });
+    },
     setTab: switchWorkbenchTab,
     setLedgerSubtab: switchLedgerSubtab,
     resetSandboxA100() {

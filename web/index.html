@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RadixPulse v4.0 — Agentic KV-Cache Live Race &amp; Interactive Physics Workbench</title>
-  <meta name="description" content="Real-time 60fps Radix-Tree & 3-tier KV-cache race console, interactive L3 break-even physics workbench, and live NVIDIA A100-40GB vLLM HBM eviction validation." />
+  <title>RadixPulse v4.1 — Agentic KV-Cache Live Race, Real A100 vLLM Proof &amp; Physics Workbench</title>
+  <meta name="description" content="Real-time 60fps Radix-Tree & 3-tier KV-cache race console with 10s guided incident walkthrough, live NVIDIA A100-40GB vLLM HBM eviction proof, core mechanisms, and interactive L3 break-even physics workbench." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230B0E14'/%3E%3Ccircle cx='16' cy='7' r='3' fill='%23FF5A36'/%3E%3Cpath d='M16 10 L9 18 M16 10 L23 18 M9 18 L6 25 M23 18 L26 25' stroke='%2338BDF8' stroke-width='2' fill='none'/%3E%3Ccircle cx='9' cy='18' r='2.5' fill='%2310B981'/%3E%3Ccircle cx='23' cy='18' r='2.5' fill='%23FF5A36'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -16,7 +16,7 @@
         <div class="brand-row">
           <span class="live-dot" id="live-dot" aria-hidden="true"></span>
           <h1 class="brand-title">RadixPulse</h1>
-          <span class="version-tag">v4.0</span>
+          <span class="version-tag">v4.1</span>
           <span class="kicker-sep" aria-hidden="true">/</span>
           <span class="brand-kicker" data-i18n="kicker">MODELSCOPE AI OPEN 2027 · T3.2 推理经济性</span>
         </div>
@@ -39,7 +39,7 @@
       <!-- HERO SECTION: 1-SENTENCE LEAD + 3 CRISP KPI CARDS + DRAMATIC LIVE DUAL-ENGINE RACE -->
       <section class="band band-race" aria-labelledby="hero-heading">
         <div class="hero-intro">
-          <p class="hero-lead" data-i18n="hero_lead">当 AI Agent 停顿等工具时，传统缓存把热 KV 误踢出显存；下方实机竞速与实时调参台，直观验证 <code>PhaseGuard-KV</code> 如何稳住尾延迟。</p>
+          <p class="hero-lead" data-i18n="hero_lead">当 AI Agent 停顿等工具时，传统缓存把热 KV 误踢出显存；点击 10 秒事故导览并下滚核验 <code>PhaseGuard-KV</code> 真机 A100 驱逐实证。</p>
           <div class="hero-kpi-row" aria-label="Headline verified impact">
             <div class="hero-kpi-card hero-kpi-primary">
               <span class="hk-label" data-i18n="hk1_label">多轮 P95 尾延迟降幅</span>
@@ -60,9 +60,11 @@
         </div>
 
         <div class="control-deck" role="region" aria-label="Live race controls">
-          <div class="deck-group">
+          <div class="deck-group deck-regime-group">
             <span class="deck-label" data-i18n="lbl_regime">负载场景</span>
-            <div id="regime-tabs" class="seg-strip" role="tablist" aria-label="Workload regimes"></div>
+            <div class="seg-scroll-wrap" id="regime-scroll-wrap">
+              <div id="regime-tabs" class="seg-strip" role="tablist" aria-label="Workload regimes"></div>
+            </div>
           </div>
 
           <div class="deck-group deck-right">
@@ -105,6 +107,12 @@
               <span><i class="dot dot-l2"></i><em data-i18n="sig_l2">L2 DRAM / PCIe 预取流</em></span>
               <span><i class="dot dot-l3"></i><em data-i18n="sig_l3">L3 NVMe 阻塞读放大</em></span>
             </div>
+            <div class="causal-narrator-bar phase-recovery" id="causal-narrator-bar" role="status" aria-live="polite">
+              <span class="narrator-phase-pill" id="narrator-phase-pill">③ 恢复验证</span>
+              <span class="narrator-text" id="narrator-text">—</span>
+              <button type="button" id="btn-narrator-next" class="narrator-bridge-btn" hidden data-i18n="btn_narrator_next">下一步：查看真实 A100 + vLLM 驱逐实证 ↓</button>
+              <div class="narrator-progress-track" aria-hidden="true"><div class="narrator-progress-fill" id="narrator-progress-fill"></div></div>
+            </div>
           </div>
 
           <div class="canvas-stage" id="race-canvas-wrap">
@@ -114,6 +122,7 @@
           <div class="race-footer">
             <div class="transport-row">
               <div class="transport-btns">
+                <button type="button" id="btn-guided-story" class="btn-ctrl btn-guided" data-i18n="btn_guided_story">▶ 10 秒看懂完整事故</button>
                 <button type="button" id="btn-play" class="btn-ctrl btn-play-active" data-i18n="btn_pause">暂停</button>
                 <button type="button" id="btn-step-prev" class="btn-ctrl" aria-label="Previous frame">-1</button>
                 <button type="button" id="btn-step-next" class="btn-ctrl" aria-label="Next frame">+1</button>
@@ -138,15 +147,15 @@
         </div>
       </section>
 
-      <!-- WORKSPACE 4-TAB NAVIGATION (Progressive Disclosure — Zero 6-Screen Table Wall!) -->
+      <!-- WORKSPACE 4-TAB NAVIGATION (Judge Storyline: Real Proof + Mechanisms -> Sandbox -> Scope -> Ledger) -->
       <nav class="workbench-nav" role="tablist" aria-label="RadixPulse Engineering Workbench Tabs" id="workbench-tabs">
-        <button type="button" class="wb-tab active" role="tab" id="tab-btn-sandbox" aria-selected="true" aria-controls="panel-sandbox" data-wb-tab="sandbox">
+        <button type="button" class="wb-tab active" role="tab" id="tab-btn-realgpu" aria-selected="true" aria-controls="panel-realgpu" data-wb-tab="realgpu">
           <span class="wb-idx">01</span>
-          <span class="wb-label" data-i18n="wb_tab_sandbox">交互式推演台 · 实时调参 &amp; L3 倒挂实验</span>
+          <span class="wb-label" data-i18n="wb_tab_realgpu">真机 A100 + vLLM 实证与核心机理</span>
         </button>
-        <button type="button" class="wb-tab" role="tab" id="tab-btn-realgpu" aria-selected="false" aria-controls="panel-realgpu" data-wb-tab="realgpu">
+        <button type="button" class="wb-tab" role="tab" id="tab-btn-sandbox" aria-selected="false" aria-controls="panel-sandbox" data-wb-tab="sandbox">
           <span class="wb-idx">02</span>
-          <span class="wb-label" data-i18n="wb_tab_realgpu">真机 A100 + vLLM 实证</span>
+          <span class="wb-label" data-i18n="wb_tab_sandbox">交互式物理推演台（亲手验证 L3 倒挂）</span>
         </button>
         <button type="button" class="wb-tab" role="tab" id="tab-btn-scope" aria-selected="false" aria-controls="panel-scope" data-wb-tab="scope">
           <span class="wb-idx">03</span>
@@ -154,18 +163,130 @@
         </button>
         <button type="button" class="wb-tab" role="tab" id="tab-btn-ledger" aria-selected="false" aria-controls="panel-ledger" data-wb-tab="ledger">
           <span class="wb-idx">04</span>
-          <span class="wb-label" data-i18n="wb_tab_ledger">完整基准与代价账本（按需核验）</span>
+          <span class="wb-label" data-i18n="wb_tab_ledger">完整消融与诚实代价账本</span>
         </button>
       </nav>
 
       <!-- =====================================================================
-           TAB 01 (DEFAULT ACTIVE): INTERACTIVE WHAT-IF PHYSICS SANDBOX
+           TAB 01 (DEFAULT ACTIVE): REAL NVIDIA A100-40GB + vLLM EVICTION PROOF & CORE MECHANISMS
          ===================================================================== -->
-      <section class="band wb-panel" id="panel-sandbox" role="tabpanel" aria-labelledby="tab-btn-sandbox">
+      <section class="band wb-panel" id="panel-realgpu" role="tabpanel" aria-labelledby="tab-btn-realgpu">
+        <div class="band-head">
+          <div class="band-title-row">
+            <span class="band-idx">01</span>
+            <h2 data-i18n="gpu_tab_title">真机 NVIDIA A100-SXM4-40GB + vLLM 实证与核心机理</h2>
+          </div>
+          <p class="band-note" data-i18n="gpu_tab_note">在真实 Vertex AI Spot NVIDIA A100-40GB（Qwen2.5-7B-Instruct BF16 + vLLM 0.6.3.post1）上以 <code>PhaseGuardEvictor</code> 在 100% 受限 KV 池饱和驱逐下正面硬刚原版 <code>LRUEvictor</code>，并公开三项零魔法数核心机理与硬件微基准校准。</p>
+        </div>
+
+        <!-- TOP: REAL A100 100% KV-POOL EVICTION HEAD-TO-HEAD PROOF (4 Visual Bars FIRST!) -->
+        <div class="gpu-evict-block" id="gpu-evict-block" aria-labelledby="gpu-evict-heading">
+          <div class="robustness-top">
+            <span class="mc-tag mc-tag-v3">REAL A100-40GB · 100% KV-POOL SATURATION (2,048 BLK / 1.750 GiB) · BALANCED 4-RUN LIVE vLLM INJECTION</span>
+            <h3 id="gpu-evict-heading" class="rail-title" data-i18n="gpu_evict_title">实卡 ≥95% KV 池驱逐正面实证（Stock vLLM LRUEvictor vs PhaseGuardEvictor）</h3>
+            <p id="gpu-evict-desc" class="rail-sub" data-i18n="gpu_evict_desc">受限 KV 池（2,048 blocks = 1.750 GiB 等词元墙，峰值占用 100.0% / 100.0%）下运行 4 轮平衡对照三阶段洪峰，对称实测 Agent 恢复延迟、热前缀误逐、真实前缀命中率与背景请求副作用。</p>
+          </div>
+          <div class="visual-compare-grid" id="gpu-evict-bars" aria-label="Head-to-head real A100 Stock LRU vs PhaseGuardEvictor bar comparison"></div>
+          <p id="gpu-evict-scope" class="cal-scope-note">—</p>
+          <details class="table-disclosure">
+            <summary data-i18n="lbl_expand_evict_table">展开 4 轮实卡原始聚合数据表（Stock LRUEvictor vs PhaseGuardEvictor）</summary>
+            <div class="table-scroll">
+              <table class="data-table data-table-compact" id="gpu-evict-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="th_evict_engine">实卡 vLLM 驱逐器</th>
+                    <th class="num" data-i18n="th_evict_peak">峰值 KV 池占用</th>
+                    <th class="num" data-i18n="th_evict_cnt">Agent 误逐 / 填充逐出 / 挽救</th>
+                    <th class="num" data-i18n="th_evict_hit">真实前缀命中率</th>
+                    <th class="num" data-i18n="th_evict_resume">Agent 恢复 P50 / P95</th>
+                    <th class="num" data-i18n="th_evict_bg">背景噪声 P50 / P95</th>
+                    <th class="num" data-i18n="th_evict_tps">实测总吞吐</th>
+                  </tr>
+                </thead>
+                <tbody id="gpu-evict-tbody"></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+
+        <!-- MIDDLE (NEW v4.1): 3-COLUMN BREATHABLE CORE MECHANISMS STRIP (<= 25 words / card) -->
+        <div class="mech-block" id="core-mechanisms-block" aria-labelledby="mech-heading">
+          <div class="robustness-top">
+            <span class="mc-tag">FIRST-PRINCIPLES MECHANISMS · ZERO CAPACITY/DURATION MAGIC CONSTANTS</span>
+            <h3 id="mech-heading" class="rail-title" data-i18n="mech_title">核心机理：为什么真卡有效且零魔法数</h3>
+          </div>
+          <div class="mech-grid">
+            <article class="mech-card mech-card-vllm">
+              <div class="mech-card-top">
+                <span class="mech-num">01</span>
+                <span class="mech-chip">evictor_v2.Evictor</span>
+              </div>
+              <h4 class="mech-card-title" data-i18n="mech1_title"><code>vLLM</code> 6 方法无侵入插件</h4>
+              <p class="mech-card-body" data-i18n="mech1_body">完整实现 <code>evictor_v2.Evictor</code> 契约与有界保护安全阀，<code>0</code> 死锁，随仓 <code>vllm_evictor.py</code> 可直接复用。</p>
+            </article>
+            <article class="mech-card mech-card-dual">
+              <div class="mech-card-top">
+                <span class="mech-num">02</span>
+                <span class="mech-chip">λ_L1 Shadow Price</span>
+              </div>
+              <h4 class="mech-card-title" data-i18n="mech2_title">在线阴影价格 λ<sub>L1</sub> 动态软锁</h4>
+              <p class="mech-card-body" data-i18n="mech2_body">淘汰静态容量与时长魔法数，按边际价值密度竞争有限 HBM，<code>policies.py</code> 反瘦身 <code>-15.4%</code>。</p>
+            </article>
+            <article class="mech-card mech-card-cutoff">
+              <div class="mech-card-top">
+                <span class="mech-num">03</span>
+                <span class="mech-chip">1.094 GB/s Cutoff</span>
+              </div>
+              <h4 class="mech-card-title" data-i18n="mech3_title">第一性原理慢盘准入门</h4>
+              <p class="mech-card-body" data-i18n="mech3_body">实测 <code>0.331 GB/s</code> 云盘慢于重算 <code>3.8×</code>，推导 <code>1.094 GB/s</code> 临界线，低于即自动旁路再降 <code>-29.15%</code>。</p>
+            </article>
+          </div>
+        </div>
+
+        <!-- BOTTOM: REAL A100 HARDWARE MICROBENCHMARKS + CALIBRATION + NEXT-STEP BRIDGE -->
+        <div class="gpu-cal-block" id="gpu-cal-block" aria-labelledby="gpu-cal-heading">
+          <div class="robustness-top">
+            <span class="mc-tag mc-tag-gpu">REAL NVIDIA A100-SXM4-40GB · HARDWARE MICROBENCHMARKS &amp; 0.04 pp RELATIVE CALIBRATION</span>
+            <h3 id="gpu-cal-heading" class="rail-title" data-i18n="gpu_cal_title">真机硬件微基准（PCIe / pd-ssd / 0.04 pp 相对校准）</h3>
+            <p id="gpu-cal-desc" class="rail-sub" data-i18n="gpu_cal_desc">在 Vertex AI Spot NVIDIA A100-SXM4-40GB（a2-highgpu-1g + 150 GB pd-ssd）实测锁页 PCIe、本地盘与 DMA 干扰，对照 Run A/B/C 验证相对恢复提速误差仅 0.04 pp，并披露并发连续批排队绝对误差带。</p>
+          </div>
+          <div class="cal-kpi-strip" id="gpu-cal-kpis"></div>
+          <details class="table-disclosure">
+            <summary data-i18n="lbl_expand_cal_table">展开 Run A / B / C 完整 7 列真机校准对照表</summary>
+            <div class="table-scroll">
+              <table class="data-table data-table-compact" id="gpu-cal-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="th_gpu_run">真机实验组</th>
+                    <th data-i18n="th_kv_pool">真实 GPU KV 池</th>
+                    <th class="num" data-i18n="th_real_ttft">真机 Mean / P95</th>
+                    <th class="num" data-i18n="th_sim_ttft">仿真 Mean / P95</th>
+                    <th class="num">Mean / P95 MAPE</th>
+                    <th class="num" data-i18n="th_resume_ttft">恢复步 Mean / P95</th>
+                    <th class="num" data-i18n="th_hit_cmp">真机 / 仿真命中率</th>
+                  </tr>
+                </thead>
+                <tbody id="gpu-cal-tbody"></tbody>
+              </table>
+            </div>
+          </details>
+          <p id="gpu-cal-scope" class="cal-scope-note">—</p>
+        </div>
+
+        <div class="next-step-bridge">
+          <span class="bridge-hint" data-i18n="bridge_to_sb_hint">想亲手检验 0.331 GB/s 慢盘为何比 GPU 重算慢 3.8×，并一键开启慢盘旁路？</span>
+          <button type="button" id="btn-bridge-to-sandbox" class="btn-bridge" data-i18n="btn_bridge_to_sandbox">下一步：去推演台亲手拖动 1.094 GB/s 慢盘红线 →</button>
+        </div>
+      </section>
+
+      <!-- =====================================================================
+           TAB 02: INTERACTIVE WHAT-IF PHYSICS SANDBOX
+         ===================================================================== -->
+      <section class="band wb-panel" id="panel-sandbox" role="tabpanel" aria-labelledby="tab-btn-sandbox" hidden>
         <div class="band-head band-head-split">
           <div>
             <div class="band-title-row">
-              <span class="band-idx">01</span>
+              <span class="band-idx">02</span>
               <h2 data-i18n="sb_title">交互式物理推演台：拖动参数实时验证 L3 延迟倒挂与容量墙边界</h2>
             </div>
             <p class="band-note" data-i18n="sb_note">默认载入真机 A100-40GB 实测参数（7B · 1.75 GiB 等词元墙 · pd-ssd 0.33 GB/s）· 拖动 L3 带宽跨过临界红线或一键开启「自动旁路慢盘 L3」即时观察延迟翻转。</p>
@@ -305,80 +426,6 @@
               </div>
             </div>
           </div>
-        </div>
-      </section>
-
-      <!-- =====================================================================
-           TAB 02: REAL NVIDIA A100-40GB + vLLM EVICTION & CALIBRATION PROOF
-         ===================================================================== -->
-      <section class="band wb-panel" id="panel-realgpu" role="tabpanel" aria-labelledby="tab-btn-realgpu" hidden>
-        <div class="band-head">
-          <div class="band-title-row">
-            <span class="band-idx">02</span>
-            <h2 data-i18n="gpu_tab_title">真机 NVIDIA A100-SXM4-40GB + vLLM 实证：&gt;95% 显存驱逐与硬件误差校准</h2>
-          </div>
-          <p class="band-note" data-i18n="gpu_tab_note">两项独立 Vertex AI Spot NVIDIA A100-40GB 实卡实验（Qwen2.5-7B-Instruct BF16 + vLLM 0.6.3.post1）：实装 <code>PhaseGuardEvictor</code> 在 &gt;95% HBM 显存墙下正面硬刚原版 <code>LRUEvictor</code>，并完成硬件微基准与误差带校准。</p>
-        </div>
-
-        <!-- NEW v4.0 REAL A100 >=95% KV-POOL EVICTION HEAD-TO-HEAD PROOF (Visual-First!) -->
-        <div class="gpu-evict-block" id="gpu-evict-block" aria-labelledby="gpu-evict-heading">
-          <div class="robustness-top">
-            <span class="mc-tag mc-tag-v3">REAL A100-40GB · 100% KV-POOL SATURATION · BALANCED 4-RUN LIVE vLLM INJECTION</span>
-            <h3 id="gpu-evict-heading" class="rail-title" data-i18n="gpu_evict_title">实卡 ≥95% KV 池驱逐正面实证（Stock vLLM LRUEvictor vs PhaseGuardEvictor）</h3>
-            <p id="gpu-evict-desc" class="rail-sub" data-i18n="gpu_evict_desc">受限 KV 池（num_gpu_blocks_override=2048 = 1.750 GiB 等词元墙）下运行 4 轮平衡对照三阶段洪峰，对称实测 Agent 恢复延迟、背景副作用与真实前缀命中率。</p>
-          </div>
-          <div class="cal-kpi-strip" id="gpu-evict-kpis"></div>
-          <div class="visual-compare-grid" id="gpu-evict-bars" aria-label="Head-to-head real A100 Stock LRU vs PhaseGuardEvictor bar comparison"></div>
-          <details class="table-disclosure">
-            <summary data-i18n="lbl_expand_evict_table">展开 4 轮实卡原始聚合数据表（Stock LRUEvictor vs PhaseGuardEvictor）</summary>
-            <div class="table-scroll">
-              <table class="data-table data-table-compact" id="gpu-evict-table">
-                <thead>
-                  <tr>
-                    <th data-i18n="th_evict_engine">实卡 vLLM 驱逐器</th>
-                    <th class="num" data-i18n="th_evict_peak">峰值 KV 池占用</th>
-                    <th class="num" data-i18n="th_evict_cnt">Agent 误逐 / 填充逐出 / 挽救</th>
-                    <th class="num" data-i18n="th_evict_hit">真实前缀命中率</th>
-                    <th class="num" data-i18n="th_evict_resume">Agent 恢复 P50 / P95</th>
-                    <th class="num" data-i18n="th_evict_bg">背景噪声 P50 / P95</th>
-                    <th class="num" data-i18n="th_evict_tps">实测总吞吐</th>
-                  </tr>
-                </thead>
-                <tbody id="gpu-evict-tbody"></tbody>
-              </table>
-            </div>
-          </details>
-          <p id="gpu-evict-scope" class="cal-scope-note">—</p>
-        </div>
-
-        <!-- EXISTING REAL A100 HARDWARE MICROBENCHMARKS + RUN A/B/C CALIBRATION -->
-        <div class="gpu-cal-block" id="gpu-cal-block" aria-labelledby="gpu-cal-heading">
-          <div class="robustness-top">
-            <span class="mc-tag mc-tag-gpu">REAL NVIDIA A100-SXM4-40GB · HARDWARE MICROBENCHMARKS &amp; DUAL-TRACK CALIBRATION</span>
-            <h3 id="gpu-cal-heading" class="rail-title" data-i18n="gpu_cal_title">真机硬件微基准（PCIe / pd-ssd / DMA 干扰）与双轨误差校准</h3>
-            <p id="gpu-cal-desc" class="rail-sub" data-i18n="gpu_cal_desc">在 Vertex AI Spot NVIDIA A100-SXM4-40GB（a2-highgpu-1g + 150 GB pd-ssd）实测锁页 PCIe、本地盘与 DMA 干扰，并对照 Run A/B/C 量化仿真器相对加速精度（0.04 pp）与并发连续批排队绝对误差带。</p>
-          </div>
-          <div class="cal-kpi-strip" id="gpu-cal-kpis"></div>
-          <details class="table-disclosure">
-            <summary data-i18n="lbl_expand_cal_table">展开 Run A / B / C 完整 7 列真机校准对照表</summary>
-            <div class="table-scroll">
-              <table class="data-table data-table-compact" id="gpu-cal-table">
-                <thead>
-                  <tr>
-                    <th data-i18n="th_gpu_run">真机实验组</th>
-                    <th data-i18n="th_kv_pool">真实 GPU KV 池</th>
-                    <th class="num" data-i18n="th_real_ttft">真机 Mean / P95</th>
-                    <th class="num" data-i18n="th_sim_ttft">仿真 Mean / P95</th>
-                    <th class="num">Mean / P95 MAPE</th>
-                    <th class="num" data-i18n="th_resume_ttft">恢复步 Mean / P95</th>
-                    <th class="num" data-i18n="th_hit_cmp">真机 / 仿真命中率</th>
-                  </tr>
-                </thead>
-                <tbody id="gpu-cal-tbody"></tbody>
-              </table>
-            </div>
-          </details>
-          <p id="gpu-cal-scope" class="cal-scope-note">—</p>
         </div>
       </section>
 
@@ -712,7 +759,7 @@
 
     <footer class="console-footer" role="contentinfo">
       <div class="footer-left">
-        <strong>RadixPulse v4.0</strong> · Apache-2.0 · Analytical Adaptive PhaseGuard-KV + Real NVIDIA A100-40GB vLLM Eviction Proof
+        <strong>RadixPulse v4.1</strong> · Apache-2.0 · Analytical Adaptive PhaseGuard-KV + Real NVIDIA A100-40GB vLLM Eviction Proof
       </div>
       <div class="footer-right">
         <span data-i18n="footer_repro">纯 Python 3 标准库内核 · 一键复现：<code>python3 -m radixpulse.cli benchmark --seed 2027 --verify-invariants</code></span>
