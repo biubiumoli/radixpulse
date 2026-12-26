@@ -14,7 +14,7 @@
       meta_sanity: "零共享门禁",
       btn_formulas: "物理公式与守恒律",
       hero_lead: "当 AI Agent 停顿等工具时，传统缓存把热 KV 误踢出显存；点击 10 秒事故导览并下滚核验 <code>PhaseGuard-KV</code> 真机 A100 驱逐实证。",
-      hk1_label: "多轮 P95 尾延迟降幅",
+      hk1_label: "混合潮汐 P95 尾延迟降幅",
       hk2_label: "真机 A100 vLLM 驱逐实证",
       hk3_label: "慢盘 L3 临界带宽与旁路",
       lbl_regime: "负载场景",
@@ -165,7 +165,7 @@
       meta_sanity: "Zero-Sharing",
       btn_formulas: "Physics & Invariants",
       hero_lead: "When an AI Agent pauses for tools, standard caches evict its warm KV; watch the 10s guided incident story and verify live A100 vLLM proof of <code>PhaseGuard-KV</code>.",
-      hk1_label: "Multi-Turn P95 Latency Drop",
+      hk1_label: "Mixed-Tidal P95 Latency Drop",
       hk2_label: "Live A100 vLLM Eviction Proof",
       hk3_label: "Slow-L3 Crossover & Bypass",
       lbl_regime: "Workload Regime",
@@ -3004,7 +3004,9 @@
     // L3 Break-Even Meter state
     const meterCard = $("sb-meter-card");
     meterCard.classList.remove("meter-danger", "meter-safe", "meter-ok");
-    $("sb-meter-formula").textContent = `l3_bw > ${breakevenGbS.toFixed(3)} GB/s`;
+    $("sb-meter-formula").textContent = state.lang === "zh"
+      ? `准入条件: l3_bw > ${breakevenGbS.toFixed(3)} GB/s`
+      : `Gate: l3_bw > ${breakevenGbS.toFixed(3)} GB/s`;
     if (isInverted && !sb.autoBypassL3) {
       meterCard.classList.add("meter-danger");
       $("sb-meter-kicker").textContent = state.lang === "zh" ? "⚠ L3 延迟倒挂告警 · COMPUTE-VS-FETCH INVERSION" : "⚠ L3 LATENCY INVERSION ALERT";
