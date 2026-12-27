@@ -1,4 +1,4 @@
-/* RadixPulse v4.1 — 60fps Live Dual-Engine Radix-Tree Race, Judge-Narrative Walkthrough, Real A100 Eviction Proof & Physics Workbench
+/* RadixPulse v4.2 — 60fps Live Dual-Engine Radix-Tree Race, Judge-Narrative Walkthrough, Real A100 Eviction Proof & Physics Workbench
  * Driven 100% by real deterministic benchmark_summary.json, replay_snapshots.json,
  * real_gpu_calibration.json & real_gpu_eviction.json.
  * Implements RSI-012 deep-cloned immutable snapshots, strict finite-number guards,
@@ -16,7 +16,7 @@
       hero_lead: "当 AI Agent 停顿等工具时，传统缓存把热 KV 误踢出显存；点击 10 秒事故导览并下滚核验 <code>PhaseGuard-KV</code> 真机 A100 驱逐实证。",
       hk1_label: "混合潮汐 P95 尾延迟降幅",
       hk2_label: "真机 A100 vLLM 驱逐实证",
-      hk3_label: "慢盘 L3 临界带宽与旁路",
+      hk3_label: "慢盘 L3 2-Hop 临界带宽与旁路",
       lbl_regime: "负载场景",
       lbl_baseline: "左舱对照基线",
       lbl_primary: "右舱挑战策略",
@@ -41,9 +41,9 @@
       mech2_title: "在线阴影价格 λ<sub>L1</sub> 动态软锁",
       mech2_body: "淘汰静态容量与时长魔法数，按边际价值密度竞争有限 HBM，<code>policies.py</code> 反瘦身 <code>-15.4%</code>。",
       mech3_title: "第一性原理慢盘准入门",
-      mech3_body: "实测 <code>0.331 GB/s</code> 云盘慢于重算 <code>3.8×</code>，推导 <code>1.094 GB/s</code> 临界线，低于即自动旁路再降 <code>-29.15%</code>。",
+      mech3_body: "实测 <code>0.331 GB/s</code> 云盘慢于重算 <code>3.8×</code>，全 2-Hop 临界线 <code>2.188 GB/s</code>，低于即自动旁路再降 <code>-29.15%</code>。",
       bridge_to_sb_hint: "想亲手检验 0.331 GB/s 慢盘为何比 GPU 重算慢 3.8×，并一键开启慢盘旁路？",
-      btn_bridge_to_sandbox: "下一步：去推演台亲手拖动 1.094 GB/s 慢盘红线 →",
+      btn_bridge_to_sandbox: "下一步：去推演台亲手拖动 2.188 GB/s 慢盘红线 →",
       sb_title: "交互式物理推演台：拖动参数实时验证 L3 延迟倒挂与容量墙边界",
       sb_note: "默认载入真机 A100-40GB 实测参数（7B · 1.75 GiB 等词元墙 · pd-ssd 0.33 GB/s）· 拖动 L3 带宽跨过临界红线或一键开启「自动旁路慢盘 L3」即时观察延迟翻转。",
       btn_sb_reset: "重置为真机 A100 实测值",
@@ -61,7 +61,7 @@
       sb_bar_recomp: "GPU 实时重算 (Recompute)",
       sb_bar_l2: "L2 PCIe 锁页回读 (H2D)",
       sb_bar_l3: "L3 持久层 2-Hop 回读",
-      sb_proj_title: "解析物理推演 TTFT P95（锚定仿真/真机实测曲线）",
+      sb_proj_title: "解析插值推演 TTFT P95（非全事件仿真 · 真实符号含正/负变化）",
       sb_proj_gain: "推演 P95 变化",
       gpu_tab_title: "真机 NVIDIA A100-SXM4-40GB + vLLM 实证与核心机理",
       gpu_tab_note: "在真实 Vertex AI Spot NVIDIA A100-40GB（Qwen2.5-7B-Instruct BF16 + vLLM 0.6.3.post1）上以 <code>PhaseGuardEvictor</code> 在 100% 受限 KV 池饱和驱逐下正面硬刚原版 <code>LRUEvictor</code>，并公开三项零魔法数核心机理与硬件微基准校准。",
@@ -137,10 +137,12 @@
       th_model: "模型几何",
       th_agent_env: "Agent / 存储环境",
       th_l3_delta: "L3 读出 Δ",
-      th_npl1: "无锁短请求 L1 (RL→PG)",
+      th_npl1: "纯背景短请求 L1 (RL→PG)",
+      t32_mat_title: "SGLang 课题 3.2 纯 CPU 闭环四策略 × 多容量命中率矩阵（<code>ClosedLoopReplayer</code>）",
+      t32_mat_desc: "基于 <code>sglang_agentic_trace_sample.jsonl</code> 与记录态 assistant 历史回放（<code>use_recorded_assistant_history=True</code>），纯 CPU 输出对齐 <code>sglang:cache_hit_rate</code> 的 <code>lru / slru / tlru / priority</code> 与 <code>PhaseGuard-KV</code> 命中率基准。",
       v3_cost_title: "诚实代价权衡账本（Solved X → Caused Y）· 81 组离线帕累托网格差距与 Chunked Overlap",
-      v3_cost_desc: "量化软锁是否挤压同机无工具短请求（Non-Pinned L1 Hit）、预取引起的真实 PCIe 阻塞（Demand Stall）、未消费预取浪费、剪枝误杀重算（0.000 GiB）、以及零调参自适应策略相对 27 点静态帕累托网格最优解的毫秒差距。",
-      th_npl1_delta: "无锁 L1 变化",
+      v3_cost_desc: "按真实会话类别严格离线分层（排除 Agent Turn-0 混入），量化软锁对同机纯背景请求的 L1 命中与 TTFT P95 影响、预取引起的真实 PCIe 阻塞（Demand Stall）、未消费预取浪费、剪枝误杀重算（0.000 GiB）、以及零调参自适应策略相对 27 点静态帕累托网格最优解的毫秒差距。",
+      th_npl1_delta: "纯背景 L1 / P95",
       th_live_evict: "活跃逐出 (RL→PG)",
       th_pf_stall: "预取引致阻塞",
       th_pf_waste_col: "预取浪费 (GiB / %)",
@@ -167,7 +169,7 @@
       hero_lead: "When an AI Agent pauses for tools, standard caches evict its warm KV; watch the 10s guided incident story and verify live A100 vLLM proof of <code>PhaseGuard-KV</code>.",
       hk1_label: "Mixed-Tidal P95 Latency Drop",
       hk2_label: "Live A100 vLLM Eviction Proof",
-      hk3_label: "Slow-L3 Crossover & Bypass",
+      hk3_label: "Slow-L3 2-Hop Cutoff & Bypass",
       lbl_regime: "Workload Regime",
       lbl_baseline: "Left Baseline Engine",
       lbl_primary: "Right Challenger Engine",
@@ -192,9 +194,9 @@
       mech2_title: "Online Shadow-Price λ<sub>L1</sub> Dynamic Pinning",
       mech2_body: "Replaces static pin ratios &amp; TTLs with marginal value density on HBM; shrinks <code>policies.py</code> by <code>-15.4%</code>.",
       mech3_title: "First-Principles Slow-Disk Cutoff",
-      mech3_body: "Measured <code>0.331 GB/s</code> SSD is <code>3.8×</code> slower than recompute; below <code>1.094 GB/s</code>, auto-bypass cuts P95 <code>-29.15%</code>.",
+      mech3_body: "Measured <code>0.331 GB/s</code> SSD is <code>3.8×</code> slower than recompute; full 2-hop cutoff is <code>2.188 GB/s</code>, auto-bypass cuts P95 <code>-29.15%</code>.",
       bridge_to_sb_hint: "Want to test why 0.331 GB/s cloud SSD is 3.8× slower than GPU recompute and toggle Auto-Bypass live?",
-      btn_bridge_to_sandbox: "Next: Drag the 1.094 GB/s Slow-Disk Cutoff Live →",
+      btn_bridge_to_sandbox: "Next: Drag the 2.188 GB/s Slow-Disk Cutoff Live →",
       sb_title: "Interactive Physics Sandbox: Drag Sliders to Test L3 Latency Inversion & Capacity Walls",
       sb_note: "Pre-loaded with measured A100-40GB constants (7B · 1.75 GiB token-equiv wall · pd-ssd 0.33 GB/s) · Drag L3 bandwidth across the red threshold or toggle Auto-Bypass L3 to watch latency flip live.",
       btn_sb_reset: "Reset to A100 Measured Values",
@@ -212,7 +214,7 @@
       sb_bar_recomp: "GPU On-Demand Recompute",
       sb_bar_l2: "L2 Pinned PCIe H2D Fetch",
       sb_bar_l3: "L3 Persistent 2-Hop Fetch",
-      sb_proj_title: "Analytical TTFT P95 Projection (Anchored to Measured Data)",
+      sb_proj_title: "Analytical Interpolation TTFT P95 (Not Full Event Sim · Unclamped Signed Δ)",
       sb_proj_gain: "Projected P95 Delta",
       gpu_tab_title: "Real NVIDIA A100-SXM4-40GB + vLLM Proof & Core Mechanisms",
       gpu_tab_note: "Live Vertex AI Spot NVIDIA A100-40GB validation (Qwen2.5-7B-Instruct BF16 + vLLM 0.6.3.post1): head-to-head <code>PhaseGuardEvictor</code> vs stock <code>LRUEvictor</code> under 100% constrained KV-pool saturation, core mechanisms, and hardware calibration.",
@@ -288,10 +290,12 @@
       th_model: "Model Geometry",
       th_agent_env: "Agent / Storage",
       th_l3_delta: "L3 Read Δ",
-      th_npl1: "Non-Pinned L1 (RL→PG)",
+      th_npl1: "Pure Background L1 (RL→PG)",
+      t32_mat_title: "SGLang Topic 3.2 Pure-CPU Closed-Loop 4-Policy × Capacity Matrix (<code>ClosedLoopReplayer</code>)",
+      t32_mat_desc: "Replayed with recorded assistant history (<code>use_recorded_assistant_history=True</code>) on <code>sglang_agentic_trace_sample.jsonl</code>, emitting page-aligned <code>sglang:cache_hit_rate</code> across <code>lru / slru / tlru / priority</code> + <code>PhaseGuard-KV</code>.",
       v3_cost_title: "Honest Cost Trade-Off Ledger (Solved X → Caused Y) · 81-Run Pareto Grid Gap & Chunked Overlap",
-      v3_cost_desc: "Tracks whether pinning hurts co-located non-tool requests (Non-Pinned L1 Hit), PCIe demand stalls caused by prefetch, wasted prefetch DMA, shed-reuse recompute (0.000 GiB), and adaptive gap to the best of 27 static grid configs.",
-      th_npl1_delta: "Non-Pinned L1 Δ",
+      v3_cost_desc: "Stratifies offline metrics strictly by true background session class (excluding agent Turn-0), tracking background L1 hit & P95 TTFT, PCIe demand stalls caused by prefetch, wasted prefetch DMA, shed-reuse recompute (0.000 GiB), and adaptive gap to the best of 27 static grid configs.",
+      th_npl1_delta: "Pure BG L1 / P95",
       th_live_evict: "Live Evicts (RL→PG)",
       th_pf_stall: "Demand Stall (PF)",
       th_pf_waste_col: "PF Waste (GiB / %)",
@@ -325,14 +329,14 @@
       l3OverheadMs: 0.3276, // Measured pd-ssd fixed overhead (3.19 ms/blk @ 0.331 GB/s -> 3.8x slower)
       defaultL1Gib: 1.75, // Token-equivalent wall (2,048 blocks = 32,768 tokens)
       refWallGib: 1.75,
-      refL3GbS: 1.5,
+      refL3GbS: 6.0,
       refSlowL3GbS: 0.331,
       anchorRl2TierP95: 162.07,
       anchorPg2TierP95: 114.83,
       anchorRlSlow3TierP95: 34155.17,
       anchorPgSlow3TierP95: 10661.42,
-      anchorRlFastP95: 382.1,
-      anchorPgFastP95: 76.2,
+      anchorRlFastP95: 69.11,
+      anchorPgFastP95: 68.04,
     },
     qwen25_32b_bf16: {
       name: "Qwen2.5-32B BF16",
@@ -910,7 +914,7 @@
     }
 
     const fanSpread = Math.min(w * 0.43, 245);
-    const branchLenMax = Math.max(54, treeH - (compact ? 36 : 58));
+    const branchLenMax = Math.max(46, treeH - (compact ? 42 : 72));
 
     if (maxBr === 0) {
       ctx.font = "600 10.5px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
@@ -1011,9 +1015,11 @@
       }
     }
 
-    // Draw staggered high-contrast leaf badges cleanly below tips with collision avoidance
+    // Draw staggered high-contrast leaf badges cleanly in clear zone BELOW canopy tips (zero edge collision!)
     const tierZoneYPre = y + h * 0.65;
     const maxBadgeBottomY = tierZoneYPre - 4;
+    const maxCanopyTipY = leafLabels.reduce((acc, lb) => Math.max(acc, lb.endY + (lb.isPinned ? 10 : 6)), rootY + 34);
+    const clearLabelFloorY = Math.min(maxBadgeBottomY - 17, maxCanopyTipY + 4);
     const placedLeafRects = [];
     // Active label placed first so it always wins priority
     leafLabels.sort((a, b) => (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0) || a.endX - b.endX);
@@ -1025,13 +1031,13 @@
       const minCenterX = x + 8 + bw / 2;
       const maxCenterX = x + w - 8 - bw / 2;
       const bxCenter = Math.max(minCenterX, Math.min(maxCenterX, lb.endX));
-      const baseTop = lb.endY + (lb.isPinned ? 11 : 8);
-      const yOffsets = [0, 16, -24, 30];
+      const baseTop = Math.max(lb.endY + (lb.isPinned ? 12 : 9), clearLabelFloorY - 2);
+      const yOffsets = [0, -17, 16, -34];
       let chosenTop = null;
       for (const dy of yOffsets) {
-        const top = Math.min(maxBadgeBottomY - bh, Math.max(rootY + 14, baseTop + dy));
+        const top = Math.min(maxBadgeBottomY - bh, Math.max(rootY + 26, baseTop + dy));
         const rect = { x0: bxCenter - bw / 2, x1: bxCenter + bw / 2, y0: top, y1: top + bh };
-        const hits = placedLeafRects.some((r) => !(rect.x1 < r.x0 - 3 || rect.x0 > r.x1 + 3 || rect.y1 < r.y0 - 2 || rect.y0 > r.y1 + 2));
+        const hits = placedLeafRects.some((r) => !(rect.x1 < r.x0 - 4 || rect.x0 > r.x1 + 4 || rect.y1 < r.y0 - 3 || rect.y0 > r.y1 + 3));
         if (!hits) {
           chosenTop = top;
           placedLeafRects.push(rect);
@@ -1040,12 +1046,12 @@
       }
       if (chosenTop === null) continue;
       const rx = bxCenter - bw / 2;
-      ctx.fillStyle = lb.isActive ? "rgba(11, 18, 32, 0.92)" : "rgba(11, 18, 32, 0.78)";
+      ctx.fillStyle = lb.isActive ? "rgba(9, 13, 21, 0.96)" : "rgba(9, 13, 21, 0.88)";
       ctx.fillRect(rx, chosenTop, bw, bh);
-      ctx.strokeStyle = lb.isActive ? "rgba(255, 90, 54, 0.75)" : "rgba(43, 54, 75, 0.85)";
+      ctx.strokeStyle = lb.isActive ? "rgba(255, 90, 54, 0.85)" : "rgba(71, 85, 105, 0.88)";
       ctx.lineWidth = 0.9;
       ctx.strokeRect(rx + 0.5, chosenTop + 0.5, bw - 1, bh - 1);
-      ctx.fillStyle = lb.isActive ? "#F8FAFC" : "#CBD5E1";
+      ctx.fillStyle = lb.isActive ? "#F8FAFC" : "#E2E8F0";
       ctx.textAlign = "center";
       ctx.fillText(lb.shortId, bxCenter, chosenTop + 10.5);
     }
@@ -1264,10 +1270,23 @@
       }
 
       if (isNum(usedGib) && isNum(capGib) && usedGib > capGib) {
-        ctx.textAlign = "right";
+        const overTxt = state.lang === "zh" ? `>${capGib.toFixed(0)}G 窗口 · 256G 配额` : `>${capGib.toFixed(0)}G VIEW · 256G CAP`;
         ctx.font = "700 8px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+        const ow = ctx.measureText(overTxt).width + 8;
+        ctx.fillStyle = "rgba(11, 14, 20, 0.82)";
+        ctx.fillRect(tx + tankW - ow - 3, tankY + tankH - 16, ow, 13);
+        ctx.textAlign = "right";
         ctx.fillStyle = "#FCD34D";
-        ctx.fillText(`>${capGib.toFixed(0)}G SCALE`, tx + tankW - 5, tankY + tankH - 5);
+        ctx.fillText(overTxt, tx + tankW - 6, tankY + tankH - 6.5);
+      } else if (title.startsWith("L3") && tankW >= 115) {
+        const scaleNote = state.lang === "zh" ? "窗口放缩视图 · 总配额 256 GiB" : "36G Zoom · Cap 256 GiB";
+        ctx.font = "600 8px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+        const sw = Math.min(tankW - 6, ctx.measureText(scaleNote).width + 8);
+        ctx.fillStyle = "rgba(11, 14, 20, 0.74)";
+        ctx.fillRect(tx + tankW - sw - 3, tankY + tankH - 16, sw, 13);
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#CBD5E1";
+        ctx.fillText(scaleNote, tx + tankW - 6, tankY + tankH - 6.5);
       }
       return displayValText;
     };
@@ -1301,7 +1320,7 @@
     const l3DisplayText = drawTank(
       t3X,
       compact ? "L3 NVMe" : "L3 NVMe SSD",
-      "256 GiB",
+      state.lang === "zh" ? "36G视窗/256G" : "36G/256G",
       l3Actual,
       l3VisualScaleGib,
       "#F59E0B",
@@ -1669,16 +1688,16 @@
     });
 
     const buttons = [];
-    if (firstPin > 0) buttons.push({ idx: firstPin, zh: "⛨ 软锁护盾", en: "⛨ Pin Shield" });
-    if (firstShed > 0) buttons.push({ idx: firstShed, zh: "✂ 剪枝直收", en: "✂ Prune Shed" });
-    if (firstFanout > 0) buttons.push({ idx: firstFanout, zh: "🌿 扇出主干", en: "🌿 Fanout Trunk" });
-    buttons.push({ idx: peakStallIdx, zh: "⚠ L3 阻塞波峰", en: "⚠ Peak L3 Stall" });
+    if (firstPin > 0) buttons.push({ idx: firstPin, cls: "bm-pin", zh: "⛨ 软锁护盾", en: "⛨ Pin Shield" });
+    if (firstShed > 0) buttons.push({ idx: firstShed, cls: "bm-shed", zh: "✂ 剪枝直收", en: "✂ Prune Shed" });
+    if (firstFanout > 0) buttons.push({ idx: firstFanout, cls: "bm-fanout", zh: "🌿 扇出主干", en: "🌿 Fanout Trunk" });
+    buttons.push({ idx: peakStallIdx, cls: "bm-stall", zh: "⚠ L3 阻塞波峰", en: "⚠ Peak L3 Stall" });
 
     bmWrap.innerHTML = "";
     buttons.forEach((b) => {
       const el = document.createElement("button");
       el.type = "button";
-      el.className = "btn-bookmark";
+      el.className = `btn-bookmark ${b.cls}`;
       el.textContent = state.lang === "zh" ? b.zh : b.en;
       el.addEventListener("click", () => {
         stopGuidedStory({ silent: true });
@@ -2800,7 +2819,8 @@
       const cross = realGpuCalData?.compute_vs_fetch_crossover_and_l3_bypass;
       const drop = cross?.two_tier_p95_reduction_vs_radix_pct;
       const slowX = cross?.l3_slowdown_vs_recompute_x;
-      $("hk3-val").textContent = "1.094 GB/s";
+      const bStar = isNum(cross?.l3_breakeven_bw_gb_s) ? cross.l3_breakeven_bw_gb_s : 2.188;
+      $("hk3-val").textContent = `${bStar.toFixed(3)} GB/s`;
       $("hk3-sub").textContent = state.lang === "zh"
         ? `慢盘倒挂 ${fmtNum(slowX, 1)}× · 自动旁路再降 -${fmtNum(drop, 1)}%`
         : `Slow-L3 ${fmtNum(slowX, 1)}x slower · Bypass -${fmtNum(drop, 1)}%`;
@@ -2914,7 +2934,8 @@
     const xOf = (bw) => padL + ((Math.max(minBw, Math.min(maxBw, bw)) - minBw) / (maxBw - minBw)) * plotW;
     const yOf = (ms) => padT + plotH - (Math.min(maxY, Math.max(0, ms)) / maxY) * plotH;
 
-    const bx = xOf(breakevenGbS);
+    const finiteBreak = Number.isFinite(breakevenGbS);
+    const bx = finiteBreak ? xOf(breakevenGbS) : W - padR;
     const ry = yOf(recompBlkMs);
 
     // Sample smooth L3 2-hop curve
@@ -2929,6 +2950,9 @@
     const dotColor = isInverted ? (sb.autoBypassL3 ? "#10B981" : "#EF4444") : "#10B981";
     const invZoneLabel = state.lang === "zh" ? "倒挂区" : "INVERSION";
     const safeZoneLabel = state.lang === "zh" ? "L3 净收益区" : "NET POSITIVE";
+    const breakLbl = finiteBreak ? `${breakevenGbS.toFixed(3)} GB/s` : "∞ GB/s";
+    const breakLblX = finiteBreak && bx > W - padR - 110 ? bx - 5 : Math.min(W - padR - 4, bx + 5);
+    const breakLblAnchor = finiteBreak && bx > W - padR - 110 ? "end" : "start";
 
     svg.innerHTML = `
       <rect x="${padL}" y="${padT}" width="${Math.max(0, bx - padL).toFixed(1)}" height="${plotH}" fill="rgba(239,68,68,0.09)" />
@@ -2938,9 +2962,10 @@
       <line x1="${bx.toFixed(1)}" y1="${padT}" x2="${bx.toFixed(1)}" y2="${padT + plotH}" stroke="#EF4444" stroke-width="1.2" stroke-dasharray="3 2"/>
       <line x1="${padL}" y1="${ry.toFixed(1)}" x2="${W - padR}" y2="${ry.toFixed(1)}" stroke="#FF5A36" stroke-width="1.5" stroke-dasharray="5 3"/>
       <path d="${pts.join(" ")}" fill="none" stroke="#F59E0B" stroke-width="2.1"/>
+      ${finiteBreak && breakevenGbS <= maxBw ? `<circle cx="${bx.toFixed(1)}" cy="${ry.toFixed(1)}" r="3.2" fill="#EF4444" stroke="#0B0E14" stroke-width="1"/>` : ""}
       <circle cx="${curX.toFixed(1)}" cy="${effY.toFixed(1)}" r="8.5" fill="${dotColor}" opacity="0.24"/>
       <circle cx="${curX.toFixed(1)}" cy="${effY.toFixed(1)}" r="4.2" fill="${dotColor}" stroke="#0B0E14" stroke-width="1.5"/>
-      <text x="${Math.min(W - padR - 4, bx + 5).toFixed(1)}" y="${padT + 11}" font-family="SF Mono, Menlo, monospace" font-size="9" font-weight="700" fill="#FCA5A5">${breakevenGbS.toFixed(3)} GB/s</text>
+      <text x="${breakLblX.toFixed(1)}" y="${padT + 11}" text-anchor="${breakLblAnchor}" font-family="SF Mono, Menlo, monospace" font-size="9" font-weight="700" fill="#FCA5A5">${breakLbl}</text>
       <text x="${(padL + 6).toFixed(1)}" y="${(padT + plotH - 6).toFixed(1)}" font-family="SF Mono, Menlo, monospace" font-size="8.5" fill="#F87171">${invZoneLabel}</text>
       <text x="${(W - padR - 6).toFixed(1)}" y="${(padT + 11).toFixed(1)}" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="8.5" fill="#34D399">${safeZoneLabel}</text>
       <text x="${(W - padR - 6).toFixed(1)}" y="${Math.max(padT + 22, ry - 4).toFixed(1)}" text-anchor="end" font-family="SF Mono, Menlo, monospace" font-size="8.5" fill="#FF7A5C">Recomp ${recompBlkMs.toFixed(2)}ms</text>
@@ -2974,18 +2999,24 @@
     bypassBtn.setAttribute("aria-checked", String(sb.autoBypassL3));
     bypassBtn.classList.toggle("is-on", sb.autoBypassL3);
 
-    // Exact schema.py geometry & per-block physics (matching real_gpu_calibration.json overheads)
+    // RP-P0-02 FIX: Exact full 2-hop equation matching schema.py & real_gpu_calibration.json:
+    //   t_fetch(B) = l3_overhead_ms + (block_bytes / 1e9) / B * 1000 + l2_blk_ms == t_recompute
+    //   => B* = (block_bytes / 1e9 * 1000) / (t_recompute - l3_overhead_ms - l2_blk_ms)
+    //   isInverted strictly from l3BlkMs > recompBlkMs (NEVER a zero-overhead shortcut!)
     const l1Tokens = Math.floor((sb.l1Gib * 1073741824) / m.kvBpt);
     const l1Blocks = Math.floor(l1Tokens / m.blockTokens);
     const effPrefillTps = m.prefillTps / m.recompMult;
-    const breakevenGbS = (m.kvBpt * effPrefillTps) / 1e9;
     const recompBlkMs = (m.blockTokens / effPrefillTps) * 1000.0;
     const l2BlkMs = (blockBytes / (m.pcieGbS * 1e9)) * 1000.0 + (m.pcieOverheadMs || 0);
-    const l3Hop1Ms = (blockBytes / (Math.max(0.1, sb.l3BwGbS) * 1e9)) * 1000.0 + (m.l3OverheadMs || 0);
-    const l3BlkMs = l3Hop1Ms + l2BlkMs; // Exact 2-hop latency (NVMe + overhead -> DRAM -> PCIe H2D + overhead)
+    const l3OvMs = m.l3OverheadMs || 0;
+    const l3Hop1Ms = (blockBytes / (Math.max(0.1, sb.l3BwGbS) * 1e9)) * 1000.0 + l3OvMs;
+    const l3BlkMs = l3Hop1Ms + l2BlkMs;
+    const remainingBudgetMs = recompBlkMs - l3OvMs - l2BlkMs;
+    const breakevenGbS = remainingBudgetMs > 1e-9 ? ((blockBytes / 1e9) * 1000.0) / remainingBudgetMs : Infinity;
     const slowRatio = l3BlkMs / Math.max(0.001, recompBlkMs);
-    const isInverted = sb.l3BwGbS < breakevenGbS;
+    const isInverted = l3BlkMs > recompBlkMs;
     const l3Disp = sb.l3BwGbS < 1.2 ? sb.l3BwGbS.toFixed(3) : sb.l3BwGbS.toFixed(2);
+    const breakStr = Number.isFinite(breakevenGbS) ? `${breakevenGbS.toFixed(3)} GB/s` : "∞ GB/s";
 
     $("sb-model-meta").textContent = `${kvKibTok % 1 === 0 ? kvKibTok.toFixed(0) : kvKibTok.toFixed(1)} KiB/tok · ${blkKib >= 1024 ? (blkKib / 1024).toFixed(2) + " MiB" : blkKib.toFixed(0) + " KiB"}/blk`;
     $("sb-l1-val").textContent = `${sb.l1Gib.toFixed(2)} GiB (${l1Tokens.toLocaleString()} tok · ${l1Blocks.toLocaleString()} blk)`;
@@ -2993,46 +3024,47 @@
     $("sb-wait-val").textContent = `${sb.toolWaitS.toFixed(1)} s`;
 
     // Break-even pin positioning along [0.20, 8.00] GB/s slider (clamped safely on 375px mobile too!)
-    const pinPct = Math.max(12, Math.min(86, ((breakevenGbS - 0.20) / (8.00 - 0.20)) * 100));
+    const rawPinPct = Number.isFinite(breakevenGbS) ? ((breakevenGbS - 0.20) / (8.00 - 0.20)) * 100 : 94;
+    const pinPct = Math.max(12, Math.min(88, rawPinPct));
     const pinEl = $("sb-breakeven-pin");
     pinEl.style.left = `${pinPct.toFixed(1)}%`;
     pinEl.style.transform = pinPct < 22 ? "translateX(-12%)" : pinPct > 78 ? "translateX(-88%)" : "translateX(-50%)";
     $("sb-breakeven-tag").textContent = state.lang === "zh"
-      ? `临界 ${breakevenGbS.toFixed(3)} GB/s`
-      : `Break-even ${breakevenGbS.toFixed(3)} GB/s`;
+      ? `2-Hop 临界 ${breakStr}`
+      : `2-Hop Break-even ${breakStr}`;
 
     // L3 Break-Even Meter state
     const meterCard = $("sb-meter-card");
     meterCard.classList.remove("meter-danger", "meter-safe", "meter-ok");
     $("sb-meter-formula").textContent = state.lang === "zh"
-      ? `准入条件: l3_bw > ${breakevenGbS.toFixed(3)} GB/s`
-      : `Gate: l3_bw > ${breakevenGbS.toFixed(3)} GB/s`;
+      ? `2-Hop 准入: l3_2hop < recomp (B* = ${breakStr})`
+      : `2-Hop Gate: l3_2hop < recomp (B* = ${breakStr})`;
     if (isInverted && !sb.autoBypassL3) {
       meterCard.classList.add("meter-danger");
       $("sb-meter-kicker").textContent = state.lang === "zh" ? "⚠ L3 延迟倒挂告警 · COMPUTE-VS-FETCH INVERSION" : "⚠ L3 LATENCY INVERSION ALERT";
       $("sb-meter-headline").textContent = state.lang === "zh"
-        ? `触发 L3 延迟倒挂：慢盘回读比 GPU 重算慢 ${slowRatio.toFixed(1)}×！`
-        : `L3 Inversion Triggered: Slow Disk Fetch is ${slowRatio.toFixed(1)}x Slower Than Recompute!`;
+        ? `触发 L3 延迟倒挂：慢盘 2-Hop 回读比 GPU 重算慢 ${slowRatio.toFixed(1)}×！`
+        : `L3 Inversion Triggered: 2-Hop Disk Fetch is ${slowRatio.toFixed(1)}x Slower Than Recompute!`;
       $("sb-meter-detail").textContent = state.lang === "zh"
-        ? `当前 ${m.name} 临界带宽为 ${breakevenGbS.toFixed(3)} GB/s，实设 L3 仅 ${sb.l3BwGbS.toFixed(2)} GB/s（2-hop ${l3BlkMs.toFixed(2)} ms > 重算 ${recompBlkMs.toFixed(2)} ms）。建议立即打开左侧「自动旁路慢盘 L3」退化为二级缓存。`
-        : `${m.name} break-even is ${breakevenGbS.toFixed(3)} GB/s vs ${sb.l3BwGbS.toFixed(2)} GB/s L3 (${l3BlkMs.toFixed(2)} ms 2-hop > ${recompBlkMs.toFixed(2)} ms recompute). Toggle Auto-Bypass L3 ON to prevent slow-disk inversion.`;
+        ? `当前 ${m.name} 全 2-Hop 临界带宽为 ${breakStr}，实设 L3 仅 ${l3Disp} GB/s（2-Hop ${l3BlkMs.toFixed(2)} ms > 重算 ${recompBlkMs.toFixed(2)} ms）。建议立即打开左侧「自动旁路慢盘 L3」退化为二级缓存。`
+        : `${m.name} full 2-hop break-even is ${breakStr} vs ${l3Disp} GB/s L3 (${l3BlkMs.toFixed(2)} ms 2-hop > ${recompBlkMs.toFixed(2)} ms recompute). Toggle Auto-Bypass L3 ON to prevent slow-disk inversion.`;
     } else if (isInverted && sb.autoBypassL3) {
       meterCard.classList.add("meter-safe");
       $("sb-meter-kicker").textContent = state.lang === "zh" ? "✓ 第一性原理准入门生效 · L3 AUTO-BYPASS ACTIVE" : "✓ FIRST-PRINCIPLES GATE ACTIVE · L3 BYPASSED";
       $("sb-meter-headline").textContent = state.lang === "zh"
-        ? `已自动旁路慢盘 L3（${sb.l3BwGbS.toFixed(2)} < ${breakevenGbS.toFixed(3)} GB/s）· 退化为 2-Tier + 重算`
-        : `Slow L3 Auto-Bypassed (${sb.l3BwGbS.toFixed(2)} < ${breakevenGbS.toFixed(3)} GB/s) · Running 2-Tier + Recompute`;
+        ? `已自动旁路慢盘 L3（${l3Disp} < ${breakStr}）· 退化为 2-Tier + 重算`
+        : `Slow L3 Auto-Bypassed (${l3Disp} < ${breakStr}) · Running 2-Tier + Recompute`;
       $("sb-meter-detail").textContent = state.lang === "zh"
-        ? `检测到单块 L3 回读（${l3BlkMs.toFixed(2)} ms）慢于 GPU 重算（${recompBlkMs.toFixed(2)} ms），自动跳过 L3 持久化，仅保留 HBM + PCIe DRAM（${l2BlkMs.toFixed(3)} ms/blk）并辅以 PhaseGuard 软锁保护。`
+        ? `检测到单块 2-Hop L3 回读（${l3BlkMs.toFixed(2)} ms）慢于 GPU 重算（${recompBlkMs.toFixed(2)} ms），自动跳过 L3 持久化，仅保留 HBM + PCIe DRAM（${l2BlkMs.toFixed(3)} ms/blk）并辅以 PhaseGuard 软锁保护。`
         : `Detected 2-hop L3 fetch (${l3BlkMs.toFixed(2)} ms) slower than GPU recompute (${recompBlkMs.toFixed(2)} ms). L3 offload disabled cleanly; HBM + PCIe DRAM (${l2BlkMs.toFixed(3)} ms/blk) + PhaseGuard pinning active.`;
     } else {
       meterCard.classList.add("meter-safe");
       $("sb-meter-kicker").textContent = state.lang === "zh" ? "✓ 三级缓存正收益区 · L3 FASTER THAN RECOMPUTE" : "✓ 3-TIER NET POSITIVE · L3 FASTER THAN RECOMPUTE";
       $("sb-meter-headline").textContent = state.lang === "zh"
-        ? `L3 带宽达标（${sb.l3BwGbS.toFixed(2)} ≥ ${breakevenGbS.toFixed(3)} GB/s）：L3 回读快于重算 ${(recompBlkMs / Math.max(0.001, l3BlkMs)).toFixed(1)}×`
-        : `L3 Above Break-Even (${sb.l3BwGbS.toFixed(2)} >= ${breakevenGbS.toFixed(3)} GB/s): ${(recompBlkMs / Math.max(0.001, l3BlkMs)).toFixed(1)}x Faster Than Recompute`;
+        ? `L3 带宽达标（${l3Disp} ≥ ${breakStr}）：2-Hop 回读快于重算 ${(recompBlkMs / Math.max(0.001, l3BlkMs)).toFixed(1)}×`
+        : `L3 Above 2-Hop Cutoff (${l3Disp} >= ${breakStr}): ${(recompBlkMs / Math.max(0.001, l3BlkMs)).toFixed(1)}x Faster Than Recompute`;
       $("sb-meter-detail").textContent = state.lang === "zh"
-        ? `单块 2-hop 回读仅 ${l3BlkMs.toFixed(2)} ms（低于 GPU 重算 ${recompBlkMs.toFixed(2)} ms），三级缓存净收益为正；在容量墙区启用 PhaseGuard-KV 可进一步消除 NVMe 队列积压。`
+        ? `单块 2-Hop 回读仅 ${l3BlkMs.toFixed(2)} ms（低于 GPU 重算 ${recompBlkMs.toFixed(2)} ms），三级缓存净收益为正；在容量墙区启用 PhaseGuard-KV 可进一步消除 NVMe 队列积压。`
         : `2-hop L3 fetch (${l3BlkMs.toFixed(2)} ms) beats GPU recompute (${recompBlkMs.toFixed(2)} ms); 3-tier caching is net-positive, and PhaseGuard-KV prevents NVMe queueing under tight L1 walls.`;
     }
 
@@ -3054,11 +3086,10 @@
       : `${l3BlkMs.toFixed(2)} ms`;
     $("sb-blk-ratio").textContent = `PCIe ${(recompBlkMs / Math.max(0.001, l2BlkMs)).toFixed(1)}× faster · L3 ${(recompBlkMs / Math.max(0.001, l3BlkMs)).toFixed(2)}×`;
 
-    // Anchored TTFT P95 projection (normalized to model's equivalent capacity-wall ratio!)
+    // Anchored TTFT P95 analytical interpolation (normalized to model's equivalent capacity-wall ratio)
     const eqL1On32B = (sb.l1Gib / m.refWallGib) * 8.0;
     const sweepRl = interpolateSweepP95("RadixLRU", eqL1On32B) ?? 2210.09;
     const sweepPg = interpolateSweepP95("PhaseGuard-KV", eqL1On32B) ?? 150.01;
-    // Scale smoothly from 32B wall curve to current model & L3 bandwidth + tool-wait exposure
     const wallFactorRl = sweepRl / 2210.09;
     const wallFactorPg = sweepPg / 150.01;
     const waitPressure = Math.max(0.55, Math.min(1.65, 0.72 + (sb.toolWaitS / 2.5) * 0.28));
@@ -3066,29 +3097,29 @@
     let projRl = 0;
     let projPg = 0;
     if (isInverted && sb.autoBypassL3) {
-      // Exact anchored 2-tier bypass physics (on 7B@1.75G -> matches real calibrated 162.35 vs 115.02 ms!)
+      // Exact anchored 2-tier bypass physics (on 7B@1.75G -> matches real calibrated 162.07 vs 114.83 ms!)
       projRl = m.anchorRl2TierP95 * Math.pow(wallFactorRl, 0.42) * waitPressure;
       projPg = m.anchorPg2TierP95 * Math.pow(wallFactorPg, 0.35) * (0.94 + 0.06 * waitPressure);
-      // Converge cleanly when L1 is abundant (eqL1 >= 16G)
       if (eqL1On32B >= 14) {
         const blend = Math.min(1, (eqL1On32B - 14) / 14);
         projRl = projRl * (1 - blend) + projPg * blend;
       }
     } else if (isInverted && !sb.autoBypassL3) {
-      // Slow-disk L3 inversion catastrophe: continuous at break-even, exact calibrated match at 7B pd-ssd 0.331 GB/s (34.2 s vs 10.7 s, -68.8%)
+      // Slow-disk L3 inversion catastrophe: exact calibrated match at 7B pd-ssd 0.331 GB/s (34.2 s vs 10.7 s, -68.8%)
+      const refBreak = Number.isFinite(breakevenGbS) ? breakevenGbS : 8.0;
       if (sb.model === "qwen25_7b_bf16" && isNum(m.anchorRlSlow3TierP95) && isNum(m.anchorPgSlow3TierP95)) {
-        const bwAtBreak = Math.pow(m.refL3GbS / Math.max(0.2, breakevenGbS), 0.72);
+        const bwAtBreak = Math.pow(m.refL3GbS / Math.max(0.2, refBreak), 0.72);
         const edgeRl = m.anchorRlFastP95 * wallFactorRl * bwAtBreak * waitPressure;
         const edgePg = m.anchorPgFastP95 * wallFactorPg * Math.pow(bwAtBreak, 0.28) * (0.94 + 0.06 * waitPressure);
-        const span = Math.max(0.05, breakevenGbS - m.refSlowL3GbS);
-        const u = Math.max(0, (breakevenGbS - sb.l3BwGbS) / span);
+        const span = Math.max(0.05, refBreak - m.refSlowL3GbS);
+        const u = Math.max(0, (refBreak - sb.l3BwGbS) / span);
         const t = Math.pow(u, 1.45);
         const targetRl = m.anchorRlSlow3TierP95 * wallFactorRl * waitPressure;
         const targetPg = m.anchorPgSlow3TierP95 * wallFactorPg * (0.94 + 0.06 * waitPressure);
         projRl = edgeRl + (targetRl - edgeRl) * t;
         projPg = edgePg + (targetPg - edgePg) * t;
       } else {
-        const invScale = Math.pow(breakevenGbS / Math.max(0.15, sb.l3BwGbS), 1.35);
+        const invScale = Math.pow(refBreak / Math.max(0.15, sb.l3BwGbS), 1.35);
         const base3tRl = m.anchorRlFastP95 * wallFactorRl * waitPressure;
         const base3tPg = m.anchorPgFastP95 * wallFactorPg * (0.90 + 0.10 * waitPressure);
         projRl = base3tRl * invScale * 2.2;
@@ -3100,19 +3131,19 @@
         projPg = projPg * (1 - blend) + (m.anchorPg2TierP95 * 0.9) * blend;
       }
     } else {
-      // Healthy 3-tier regime (L3 >= break-even): anchored directly to measured 32B/7B/MLA curves
+      // Healthy 3-tier regime (L3 >= break-even): UNCLAMPED analytical interpolation (RP-P1-01 scientific integrity!)
       const bwScale = Math.pow(m.refL3GbS / Math.max(0.2, sb.l3BwGbS), 0.72);
       projRl = m.anchorRlFastP95 * wallFactorRl * bwScale * waitPressure;
       projPg = m.anchorPgFastP95 * wallFactorPg * Math.pow(bwScale, 0.28) * (0.94 + 0.06 * waitPressure);
-      if (projPg > projRl) projPg = projRl;
     }
 
     const deltaPct = projRl > 0 ? ((projPg - projRl) / projRl) * 100 : 0;
+    const isRegress = deltaPct > 0.05;
     const fmtLat = (ms) => (ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : `${ms.toFixed(1)} ms`);
 
     $("sb-proj-tag").textContent = state.lang === "zh"
-      ? `等词元墙 ≈ 32B@${eqL1On32B.toFixed(1)}G · 解析锚定推演`
-      : `Token-equiv ≈ 32B@${eqL1On32B.toFixed(1)}G · Analytical projection`;
+      ? `等词元墙 ≈ 32B@${eqL1On32B.toFixed(1)}G · 解析插值（非全事件实跑）`
+      : `Token-equiv ≈ 32B@${eqL1On32B.toFixed(1)}G · Analytical interp. (not full sim)`;
     $("sb-proj-rl-p95").textContent = fmtLat(projRl);
     $("sb-proj-rl-sub").textContent = isInverted && !sb.autoBypassL3
       ? (state.lang === "zh" ? "慢盘排队雪崩" : "Slow-disk queue collapse")
@@ -3123,13 +3154,19 @@
     $("sb-proj-pg-sub").textContent = isInverted && sb.autoBypassL3
       ? (state.lang === "zh" ? "2-Tier 旁路 + 动态软锁" : "2-Tier bypass + dynamic pin")
       : (state.lang === "zh" ? "阴影价格软锁 + 三道门预取" : "Shadow-price pin + 3-gate PF");
-    $("sb-proj-delta-val").textContent = Math.abs(deltaPct) < 0.05 ? "0.0%" : `${deltaPct > 0 ? "+" : ""}${deltaPct.toFixed(1)}%`;
-    $("sb-proj-delta-val").className = `sb-proj-num ${deltaPct <= -15 ? "ok-val" : ""}`;
+
+    const deltaValEl = $("sb-proj-delta-val");
+    const deltaColEl = deltaValEl ? deltaValEl.closest(".sb-proj-delta") : null;
+    if (deltaColEl) deltaColEl.classList.toggle("is-regress", isRegress);
+    deltaValEl.textContent = Math.abs(deltaPct) < 0.05 ? "0.0%" : `${deltaPct > 0 ? "+" : ""}${deltaPct.toFixed(1)}%`;
+    deltaValEl.className = `sb-proj-num ${isRegress ? (deltaPct >= 5 ? "fail-val" : "warn-val") : (deltaPct <= -0.05 ? "ok-val" : "")}`;
     $("sb-proj-delta-sub").textContent = isInverted && !sb.autoBypassL3
       ? (state.lang === "zh" ? "⚠ 请打开旁路避免慢盘倒挂" : "⚠ Enable L3 Bypass to fix inversion")
-      : eqL1On32B >= 16
-        ? (state.lang === "zh" ? "诚实边界：大显存下增益收敛" : "Honest boundary: converges at high L1")
-        : (state.lang === "zh" ? `较 RadixLRU 节省 ${fmtLat(Math.max(0, projRl - projPg))}` : `Saves ${fmtLat(Math.max(0, projRl - projPg))} vs RadixLRU`);
+      : isRegress
+        ? (state.lang === "zh" ? `⚠ 解析插值回退 +${fmtLat(projPg - projRl)}（如实展示）` : `⚠ Honest analytical regression +${fmtLat(projPg - projRl)}`)
+        : eqL1On32B >= 16
+          ? (state.lang === "zh" ? "诚实边界：大显存下增益收敛" : "Honest boundary: converges at high L1")
+          : (state.lang === "zh" ? `较 RadixLRU 节省 ${fmtLat(Math.max(0, projRl - projPg))}` : `Saves ${fmtLat(Math.max(0, projRl - projPg))} vs RadixLRU`);
   }
 
   function renderRealGpuEviction() {
@@ -3532,9 +3569,9 @@
       costTbody.innerHTML = costRows.length
         ? costRows
             .map((r) => {
-              const npDelta = isNum(r.non_pinned_l1_delta_pp)
-                ? `${r.non_pinned_l1_delta_pp >= 0 ? "+" : ""}${r.non_pinned_l1_delta_pp.toFixed(2)} pp`
-                : "--";
+              const bgL1Str = (numOr(r.radix_lru_non_pinned_l1_hit_rate, 0) === 0 && numOr(r.phaseguard_non_pinned_l1_hit_rate, 0) === 0)
+                ? `0.0% · P95 ${fmtNum(r.radix_lru_background_ttft_p95_ms, 1)}→${fmtNum(r.phaseguard_background_ttft_p95_ms, 1)}ms`
+                : `${fmtPct(r.radix_lru_non_pinned_l1_hit_rate, 1)}→${fmtPct(r.phaseguard_non_pinned_l1_hit_rate, 1)} (${r.non_pinned_l1_delta_pp >= 0 ? "+" : ""}${r.non_pinned_l1_delta_pp.toFixed(2)}pp) · P95 ${fmtNum(r.radix_lru_background_ttft_p95_ms, 1)}→${fmtNum(r.phaseguard_background_ttft_p95_ms, 1)}ms`;
               const pgGapObj = paretoRegs[r.regime];
               const gapStr = pgGapObj && isNum(pgGapObj.adaptive_gap_to_best_grid_p95_ms)
                 ? `+${pgGapObj.adaptive_gap_to_best_grid_p95_ms.toFixed(2)} ms`
@@ -3546,7 +3583,7 @@
               return `
         <tr class="${r.regime === "mixed_production_diurnal" ? "row-pg" : ""}">
           <td class="col-policy">${REGIME_LABELS[r.regime]?.[state.lang] || r.regime}</td>
-          <td class="num ${isNum(r.non_pinned_l1_delta_pp) && r.non_pinned_l1_delta_pp >= 0 ? "verdict-pass" : ""}">${npDelta}</td>
+          <td class="num ${isNum(r.non_pinned_l1_delta_pp) && r.non_pinned_l1_delta_pp >= 0 ? "verdict-pass" : ""}">${bgL1Str}</td>
           <td class="num">${r.radix_lru_live_evictions} → ${r.phaseguard_live_evictions}</td>
           <td class="num">${fmtMs(r.demand_stall_attributed_to_prefetch_ms, 2, true)}</td>
           <td class="num">${fmtGib(r.wasted_prefetch_gib, 2, true)} (${fmtPct(r.prefetch_waste_rate, 1)})</td>
@@ -3557,6 +3594,29 @@
             })
             .join("")
         : `<tr><td colspan="8" class="num verdict-na">N/A</td></tr>`;
+    }
+
+    const t32Tbody = $("t32-matrix-tbody");
+    if (t32Tbody) {
+      const t32Rows = Array.isArray(benchmarkData?.sglang_t32_policy_matrix)
+        ? benchmarkData.sglang_t32_policy_matrix
+        : [];
+      t32Tbody.innerHTML = t32Rows.length
+        ? t32Rows
+            .map((r) => {
+              const isPg = r.policy === "PhaseGuard-KV";
+              return `
+        <tr class="${isPg ? "row-pg" : ""}">
+          <td class="num">${fmtNum(r.l1_gib, 0)} GiB (${r.l1_blocks ?? "--"} blk)</td>
+          <td class="col-policy">${r.policy}</td>
+          <td class="num ${isPg ? "verdict-pass" : ""}">${fmtPct(r.sglang_cache_hit_rate, 2)}</td>
+          <td class="num">${(r.total_cached_tokens ?? 0).toLocaleString()} / ${(r.total_prompt_tokens ?? 0).toLocaleString()}</td>
+          <td class="num">${fmtMs(r.ttft_mean_ms, 2, true)}</td>
+          <td class="num">${fmtMs(r.ttft_p95_ms, 2, true)}</td>
+        </tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="6" class="num verdict-na">N/A</td></tr>`;
     }
   }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Deterministic one-command reproduction script for RadixPulse.
+# Deterministic one-command reproduction script for RadixPulse v4.2.
 # Requires Python 3.11+ (stdlib only for simulation; pytest optional for unit tests).
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,25 +9,29 @@ cd "${ROOT_DIR}"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
-echo "[1/4] Generating deterministic JSONL traces (seed=2027)..."
+echo "[1/5] Generating deterministic JSONL traces (seed=2027)..."
 "${PYTHON_BIN}" -B -m radixpulse.cli generate-traces --output-dir traces --seed 2027
 
-echo "[2/4] Running full 199-invocation benchmark -> 174 summary records (78 core per-step verified + 30 cross-model [10 cells x 3 policies] + 81 Pareto grid + 10 chunked-overlap)..."
+echo "[2/5] Running full deterministic benchmark (incl. 78 core per-step verified + 30 cross-model + 81 Pareto + 10 overlap + 15 SGLang T3.2 closed-loop matrix)..."
 "${PYTHON_BIN}" -B -m radixpulse.cli benchmark --output-dir results --seed 2027 --verify-invariants
 
-echo "[3/4] Verifying Mooncake FAST'25 JSONL schema auto-detection self-roundtrip replay..."
-"${PYTHON_BIN}" -B -m radixpulse.cli replay --format auto --trace results/mooncake_compat_sample.jsonl --policy PhaseGuard-KV --verify-invariants >/dev/null
+echo "[3/5] Reproducing real NVIDIA A100-40GB calibration (exact 2-hop 2.188 GB/s L3 crossover)..."
+"${PYTHON_BIN}" -B scripts/calibrate_real_gpu.py --input results/raw/real_gpu_calibration_v4_raw.json
 
-# Unit + per-step invariant suite (100 tests, ~5 min): pytest -m "not slow"
-# Full suite incl. end-to-end 199-invocation CLI benchmark (101 tests, ~11 min): pytest -ra tests/test_radixpulse.py
+echo "[4/5] Verifying Mooncake FAST'25 + SGLang agentic-trace closed-loop pure-CPU replay..."
+"${PYTHON_BIN}" -B -m radixpulse.cli replay --format auto --trace results/mooncake_compat_sample.jsonl --policy PhaseGuard-KV --verify-invariants >/dev/null
+"${PYTHON_BIN}" -B -m radixpulse.cli replay-closed-loop --trace results/sglang_agentic_trace_sample.jsonl --policies lru,slru,tlru,priority --capacities-gib 8 >/dev/null
+
+# Fast unit + per-step invariant + vLLM evictor + SGLang T3.2 suite (124 tests, ~5 min): pytest -m "not slow"
+# Full suite incl. end-to-end CLI benchmark (125 tests, ~11 min): pytest -ra tests/test_radixpulse.py
 if "${PYTHON_BIN}" -c "import pytest" 2>/dev/null; then
-  echo "[4/4] Running unit + per-step invariant pytest suite (100 tests, ~5 min; omit '-m \"not slow\"' for all 101 tests)..."
+  echo "[5/5] Running unit + per-step invariant + SGLang T3.2 pytest suite (124 fast tests; omit '-m \"not slow\"' for all 125 tests)..."
   "${PYTHON_BIN}" -B -m pytest -ra -m "not slow" tests/test_radixpulse.py
 elif [ -x ".venv/bin/pytest" ]; then
-  echo "[4/4] Running unit + per-step invariant pytest suite (.venv, 100 tests, ~5 min; omit '-m \"not slow\"' for all 101 tests)..."
+  echo "[5/5] Running unit + per-step invariant + SGLang T3.2 pytest suite (.venv, 124 fast tests; omit '-m \"not slow\"' for all 125 tests)..."
   .venv/bin/pytest -ra -m "not slow" tests/test_radixpulse.py
 else
-  echo '[4/4] pytest not installed in PATH; install pytest (`pip install pytest`) to run unit tests.'
+  echo '[5/5] pytest not installed in PATH; install pytest (`pip install pytest`) to run unit tests.'
 fi
 
 echo "Done. Verified artifacts written to ${ROOT_DIR}/results/"

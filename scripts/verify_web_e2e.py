@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright E2E + Seat 1B Regression + 30s Desktop/Mobile RAF FPS verifier for RadixPulse v4.1 Web UI."""
+"""Playwright E2E + Seat 1B Regression + 30s Desktop/Mobile RAF FPS verifier for RadixPulse v4.2 Web UI."""
 
 from __future__ import annotations
 
@@ -414,6 +414,30 @@ def verify_url(url: str, out_dir: pathlib.Path, prefix: str, fps_seconds: float)
         assert "162.1 ms" in sb_rl_by and "114.8 ms" in sb_pg_by and ("-29.1%" in sb_delta_by or "-29.2%" in sb_delta_by), (
             f"Auto-Bypass physics mismatch: {sb_rl_by!r} -> {sb_pg_by!r} ({sb_delta_by!r})"
         )
+        # V4.2-01: RP-P0-02 Full 2-Hop L3 Crossover (2.188 GB/s) — 7B @ 1.50 GB/s MUST be INVERTED (1.03 ms > 0.84 ms)!
+        page.evaluate("() => window.RadixPulseApp.setSandbox({ model: 'qwen25_7b_bf16', l1Gib: 1.75, l3BwGbS: 1.50, toolWaitS: 2.5, autoBypassL3: false })")
+        time.sleep(0.08)
+        meter_cls_150 = page.locator("#sb-meter-card").get_attribute("class") or ""
+        detail_150 = page.locator("#sb-meter-detail").inner_text()
+        assert "meter-danger" in meter_cls_150, f"RP-P0-02 fail: 7B @ 1.50 GB/s MUST be inverted (meter-danger), got {meter_cls_150!r}"
+        assert "2.188 GB/s" in detail_150, f"RP-P0-02 fail: expected 2.188 GB/s break-even in detail, got {detail_150!r}"
+        assert "1.03 ms >" in detail_150 and "低于 GPU 重算" not in detail_150, (
+            f"RP-P0-02 fail: 7B @ 1.50 GB/s must report 1.03 ms > 0.84 ms honestly, got {detail_150!r}"
+        )
+
+        # V4.2-02: RP-P1-01 Unclamped Honest Regression — 32B · 16 GiB · 8.0 GB/s · 2.5 s MUST show real positive +X.X% regression!
+        page.evaluate("() => window.RadixPulseApp.setSandbox({ model: 'qwen25_32b_bf16', l1Gib: 16.0, l3BwGbS: 8.0, toolWaitS: 2.5, autoBypassL3: false })")
+        time.sleep(0.08)
+        regress_val = page.locator("#sb-proj-delta-val").inner_text().strip()
+        regress_cls = page.locator("#sb-proj-delta-val").get_attribute("class") or ""
+        assert regress_val.startswith("+") and regress_val != "+0.0%", (
+            f"RP-P1-01 fail: 32B 16GiB 8GB/s must display genuine positive regression (not clamped 0%), got {regress_val!r}"
+        )
+        assert ("fail-val" in regress_cls or "warn-val" in regress_cls), (
+            f"RP-P1-01 fail: positive regression must use warn/fail color class, got {regress_cls!r}"
+        )
+
+        # Reset back to measured A100 state
         page.locator("#btn-sb-reset-a100").click()
         time.sleep(0.08)
         assert "meter-danger" in (page.locator("#sb-meter-card").get_attribute("class") or ""), "Reset to A100 did not restore initial red L3 inversion state"
@@ -570,26 +594,28 @@ def verify_url(url: str, out_dir: pathlib.Path, prefix: str, fps_seconds: float)
         overflow_mobile = mpage.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
         assert overflow_mobile <= 1, f"Mobile 375px horizontal overflow detected: {overflow_mobile}px"
 
-        # V4.1-05: Active 5th regime pill ("生产混合潮汐") MUST be scrolled into visible view on 375x812 mobile!
-        active_pill_vis = mpage.evaluate(
+        # V4.2-03: Mobile wrapped scenario pill grid — ZERO clipped scenario pills (every pill fully inside viewport)!
+        all_pills_vis = mpage.evaluate(
             """() => {
-              const strip = document.getElementById('regime-tabs');
-              const act = strip?.querySelector('.seg-btn.active');
-              if (!strip || !act) return { ok: false, reason: 'missing' };
-              const sr = strip.getBoundingClientRect();
-              const ar = act.getBoundingClientRect();
-              return {
-                ok: ar.left >= sr.left - 2 && ar.right <= sr.right + 2 && ar.right <= window.innerWidth + 1,
-                text: act.innerText,
-                scrollLeft: strip.scrollLeft,
-                arLeft: ar.left,
-                arRight: ar.right,
-                srLeft: sr.left,
-                srRight: sr.right,
-              };
+              const pills = Array.from(document.querySelectorAll('#regime-tabs .seg-btn'));
+              if (pills.length !== 5) return { ok: false, reason: 'expected 5 pills', count: pills.length };
+              const clipped = [];
+              for (const p of pills) {
+                const r = p.getBoundingClientRect();
+                if (r.left < -1 || r.right > window.innerWidth + 1 || p.scrollWidth > p.clientWidth + 1) {
+                  clipped.push({ text: p.innerText, left: r.left, right: r.right, sw: p.scrollWidth, cw: p.clientWidth });
+                }
+              }
+              return { ok: clipped.length === 0, count: pills.length, clipped };
             }"""
         )
-        assert active_pill_vis["ok"], f"Mobile active regime pill scrolled off-screen! {active_pill_vis}"
+        assert all_pills_vis["ok"], f"Mobile regime pills clipped! {all_pills_vis}"
+
+        # V4.2-04: Promoted 10s Guided Story CTA MUST be immediately visible near top of 375x812 mobile fold!
+        guided_mobile_top = mpage.evaluate(
+            "() => document.getElementById('btn-guided-story').getBoundingClientRect().bottom"
+        )
+        assert guided_mobile_top < 320, f"Promoted 10s tour CTA too low on mobile fold: bottom={guided_mobile_top}px"
 
         mpage.evaluate("""() => {
           window.RadixPulseApp.setPlaying(false);

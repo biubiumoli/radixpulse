@@ -10,8 +10,15 @@ from typing import Sequence
 
 from .adapters import detect_and_load_trace, export_mooncake_jsonl
 from .benchmark import run_benchmark_suite
-from .policies import POLICY_NAMES
+from .policies import ALL_SUPPORTED_POLICY_NAMES, POLICY_NAMES, SGLANG_T32_POLICIES
 from .schema import GIB, HardwareConfig, load_trace_jsonl, validate_float
+from .sglang_trace import (
+    ClosedLoopReplayer,
+    OfflineSimulatorBackend,
+    evaluate_sglang_t32_matrix,
+    export_sglang_agentic_trace_jsonl,
+    load_sglang_agentic_trace_jsonl,
+)
 from .simulator import simulate_trace
 from .traces import write_all_traces
 
@@ -34,21 +41,24 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     # replay
-    p_replay = sub.add_parser("replay", help="Replay a RadixPulse, Mooncake FAST'25, or BurstGPT/vLLM trace.")
+    p_replay = sub.add_parser(
+        "replay",
+        help="Replay a RadixPulse, SGLang agentic-trace, Mooncake FAST'25, or BurstGPT/vLLM trace.",
+    )
     p_replay.add_argument("--trace", type=str, required=True, help="Path to input .jsonl or .csv trace file.")
     p_replay.add_argument(
         "--format",
         type=str,
         default="auto",
-        choices=["auto", "radixpulse", "mooncake", "burstgpt"],
+        choices=["auto", "radixpulse", "sglang-agentic", "mooncake", "burstgpt"],
         help="Input trace schema format (auto-detected by default).",
     )
     p_replay.add_argument(
         "--policy",
         type=str,
         default="PhaseGuard-KV",
-        choices=list(POLICY_NAMES),
-        help="Eviction/orchestration policy name.",
+        choices=list(ALL_SUPPORTED_POLICY_NAMES),
+        help="Eviction/orchestration policy name (incl. SGLang T3.2 lru/slru/tlru/priority).",
     )
     p_replay.add_argument("--l1-gib", type=float, default=8.0, help="L1 GPU HBM capacity in GiB.")
     p_replay.add_argument("--l2-gib", type=float, default=16.0, help="L2 Host DRAM capacity in GiB.")
@@ -73,6 +83,41 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mc.add_argument("--trace", type=str, required=True, help="Path to input RadixPulse .jsonl trace.")
     p_mc.add_argument("--output", type=str, required=True, help="Path to output Mooncake-format .jsonl file.")
     p_mc.add_argument("--chunk-tokens", type=int, default=512, help="Tokens per Mooncake hash_id chunk (default 512).")
+
+    # export-sglang-trace
+    p_sg = sub.add_parser(
+        "export-sglang-trace",
+        help="Export a RadixPulse trace into SGLang bench_serving agentic-trace JSONL.",
+    )
+    p_sg.add_argument("--trace", type=str, required=True, help="Path to input RadixPulse .jsonl trace.")
+    p_sg.add_argument("--output", type=str, required=True, help="Path to output SGLang agentic-trace .jsonl file.")
+    p_sg.add_argument("--page-size", type=int, default=16, help="Page size in tokens (default 16).")
+
+    # replay-closed-loop
+    p_cl = sub.add_parser(
+        "replay-closed-loop",
+        help="Run pure-CPU ClosedLoopReplayer on a SGLang agentic-trace / AgentX Weka JSONL across T3.2 policies.",
+    )
+    p_cl.add_argument("--trace", type=str, required=True, help="Path to SGLang agentic-trace or AgentX Weka JSONL.")
+    p_cl.add_argument(
+        "--policies",
+        type=str,
+        default="lru,slru,tlru,priority,PhaseGuard-KV",
+        help="Comma-separated eviction policies (default: lru,slru,tlru,priority,PhaseGuard-KV).",
+    )
+    p_cl.add_argument(
+        "--capacities-gib",
+        type=str,
+        default="4,8,16",
+        help="Comma-separated L1 capacities in GiB (default: 4,8,16).",
+    )
+    p_cl.add_argument(
+        "--recorded-history",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use recorded assistant replies for deterministic simulator-vs-server token parity (default True).",
+    )
+    p_cl.add_argument("--output-json", type=str, default=None, help="Optional file path to write JSON matrix output.")
 
     # generate-traces
     p_gen = sub.add_parser("generate-traces", help="Generate all 6 canonical JSONL trace files.")
@@ -147,6 +192,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         events = load_trace_jsonl(args.trace)
         out = export_mooncake_jsonl(events, args.output, chunk_tokens=args.chunk_tokens)
         print(f"Exported Mooncake FAST'25 / SGLang trace -> {out}")
+        return 0
+
+    if args.command == "export-sglang-trace":
+        events = load_trace_jsonl(args.trace)
+        out = export_sglang_agentic_trace_jsonl(events, args.output, page_size=args.page_size)
+        print(f"Exported SGLang bench_serving agentic-trace JSONL -> {out}")
+        return 0
+
+    if args.command == "replay-closed-loop":
+        sessions = load_sglang_agentic_trace_jsonl(args.trace)
+        policies = [p.strip() for p in args.policies.split(",") if p.strip()]
+        caps = [validate_float("capacity_gib", float(c.strip()), strict_positive=True) for c in args.capacities_gib.split(",") if c.strip()]
+        if len(caps) == 1 and len(policies) == 1:
+            cfg = HardwareConfig(l1_hbm_capacity_bytes=int(round(caps[0] * GIB)), l2_dram_capacity_bytes=0, l3_ssd_capacity_bytes=0)
+            backend = OfflineSimulatorBackend(policy=policies[0], config=cfg, l1_only_sglang_mode=True)
+            res = ClosedLoopReplayer(backend, use_recorded_assistant_history=bool(args.recorded_history)).replay(sessions)
+            payload: dict[str, object] = res.summary_dict()
+        else:
+            matrix = evaluate_sglang_t32_matrix(sessions, capacities_gib=caps, policies=policies, l1_only_sglang_mode=True)
+            payload = {
+                "trace": str(args.trace),
+                "use_recorded_assistant_history": bool(args.recorded_history),
+                "policies": policies,
+                "capacities_gib": caps,
+                "matrix": matrix,
+            }
+        rendered = json.dumps(payload, indent=2)
+        if args.output_json:
+            out_path = Path(args.output_json)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
         return 0
 
     if args.command == "generate-traces":

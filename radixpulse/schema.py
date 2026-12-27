@@ -229,6 +229,20 @@ class HardwareConfig:
     def block_recompute_ms(self, num_blocks: int = 1) -> float:
         return ((num_blocks * self.block_size_tokens) / self.prefill_tokens_per_s) * 1000.0 * self.prefill_recompute_multiplier
 
+    def l3_breakeven_bw_gb_s(self, *, include_overhead: bool = True) -> float:
+        """Exact full 2-hop break-even L3 bandwidth (GB/s) where block_l3_fetch_ms == block_recompute_ms.
+
+        Solves: l3_overhead_ms + (block_bytes / 1e9) / B * 1000 + block_l2_fetch_ms == block_recompute_ms.
+        Returns math.inf if fixed overhead + L2 hop already equals or exceeds GPU recompute latency.
+        """
+        recomp_ms = self.block_recompute_ms(1)
+        l2_ms = self.block_l2_fetch_ms(1, include_overhead=include_overhead)
+        l3_ov_ms = self.l3_access_overhead_ms if include_overhead else 0.0
+        remaining_ms = recomp_ms - l3_ov_ms - l2_ms
+        if remaining_ms <= 0.0:
+            return math.inf
+        return ((self.kv_bytes_per_block / 1e9) * 1000.0) / remaining_ms
+
     def block_saved_ms(self, from_tier: str = "L3", *, include_overhead: bool = False) -> float:
         """Analytical per-block marginal latency saved: min(fetch_cost, recompute_cost)."""
         recomp = self.block_recompute_ms(1)
@@ -436,6 +450,8 @@ class TraceEvent:
     expected_tool_wait_ms: float = 0.0
     fanout_width: int = 0
     lead_time_ms: float = 0.0
+    priority: int = 0
+    ttl_ms: float | None = None
 
     def __post_init__(self) -> None:
         self.event_id = _validate_nonempty_str("event_id", self.event_id)
@@ -460,6 +476,10 @@ class TraceEvent:
         )
         self.fanout_width = validate_int("fanout_width", self.fanout_width, min_value=0)
         self.lead_time_ms = validate_float("lead_time_ms", self.lead_time_ms, min_value=0.0)
+        if isinstance(self.priority, bool) or not isinstance(self.priority, int):
+            raise ValueError(f"priority must be an int (not bool), got {type(self.priority).__name__}: {self.priority!r}")
+        if self.ttl_ms is not None:
+            self.ttl_ms = validate_float("ttl_ms", self.ttl_ms, strict_positive=True)
 
         if self.event_type == "LLM_STEP":
             if self.prompt_tokens < 1:
@@ -468,7 +488,7 @@ class TraceEvent:
                 raise ValueError(f"LLM_STEP event {self.event_id} requires non-empty block_ids")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "event_id": self.event_id,
             "timestamp_ms": self.timestamp_ms,
             "event_type": self.event_type,
@@ -485,6 +505,11 @@ class TraceEvent:
             "fanout_width": self.fanout_width,
             "lead_time_ms": self.lead_time_ms,
         }
+        if self.priority != 0:
+            payload["priority"] = self.priority
+        if self.ttl_ms is not None:
+            payload["ttl_ms"] = self.ttl_ms
+        return payload
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TraceEvent:
@@ -510,6 +535,8 @@ class TraceEvent:
             expected_tool_wait_ms=data.get("expected_tool_wait_ms", 0.0),
             fanout_width=data.get("fanout_width", 0),
             lead_time_ms=data.get("lead_time_ms", 0.0),
+            priority=data.get("priority", 0),
+            ttl_ms=data.get("ttl_ms", None),
         )
 
 

@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 
 TIERS: tuple[str, str, str] = ("L1", "L2", "L3")
 POLICY_NAMES: tuple[str, ...] = ("FIFO", "LRU", "LFU", "RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV")
+SGLANG_T32_POLICIES: tuple[str, ...] = ("lru", "slru", "tlru", "priority")
+ALL_SUPPORTED_POLICY_NAMES: tuple[str, ...] = POLICY_NAMES + ("SLRU", "TLRU", "Priority") + SGLANG_T32_POLICIES
 
 
 class BlockStateView(Protocol):
@@ -409,10 +411,412 @@ class S3FIFOPrefixPolicy(_RadixPolicyBase):
 
 
 class RadixLRUPolicy(S3FIFOPrefixPolicy):
-    """Leaf-first Radix Prefix Tree LRU eviction (Leaf-Priority Radix Attention approx.)."""
+    """Leaf-first Radix Prefix Tree LRU eviction (aligned with SGLang ``lru`` eviction)."""
 
     name = "RadixLRU"
     _lru_mode = True
+
+    def __init__(self, *, name: str = "RadixLRU") -> None:
+        super().__init__()
+        self.name = name
+
+
+class SLRUPolicy(_RadixPolicyBase):
+    """Leaf-first Segmented LRU (SGLang Topic 3.2 ``slru``: probationary + protected segments).
+
+    New insertions enter the probationary segment; on a cache hit a probationary block
+    promotes to the protected segment (capped at ``protected_ratio`` of tier capacity,
+    demoting the protected LRU leaf back to probationary MRU on overflow). Eviction
+    always targets the oldest evictable probationary leaf first, falling back to the
+    protected segment only when probationary has no evictable leaves.
+    """
+
+    name = "SLRU"
+
+    def __init__(self, *, protected_ratio: float = 0.80, name: str = "SLRU") -> None:
+        super().__init__()
+        if not (0.0 < protected_ratio < 1.0):
+            raise ValueError(f"protected_ratio must be in (0, 1), got {protected_ratio}")
+        self._protected_ratio = float(protected_ratio)
+        self.name = name
+
+    def _reset_state(self) -> None:
+        self._clock: int = 0
+        self._prot_cap: dict[str, int] = {
+            t: max(1, int(round(self.ctx.config.tier_capacity_blocks(t) * self._protected_ratio)))
+            if self.ctx.config.tier_capacity_blocks(t) > 1
+            else 0
+            for t in TIERS
+        }
+        self._prob: dict[str, OrderedDict[str, int]] = {t: OrderedDict() for t in TIERS}
+        self._prot: dict[str, OrderedDict[str, int]] = {t: OrderedDict() for t in TIERS}
+        self._prob_heap: dict[str, list[tuple[int, str]]] = {t: [] for t in TIERS}
+        self._prot_heap: dict[str, list[tuple[int, str]]] = {t: [] for t in TIERS}
+
+    def _next_pos(self) -> int:
+        self._clock += 1
+        return self._clock
+
+    def _push_leaf(self, tier: str, key: str) -> None:
+        if not self.ctx.is_tier_leaf(tier, key):
+            return
+        if key in self._prob[tier]:
+            heapq.heappush(self._prob_heap[tier], (self._prob[tier][key], key))
+        elif key in self._prot[tier]:
+            heapq.heappush(self._prot_heap[tier], (self._prot[tier][key], key))
+
+    def _demote_protected_overflow(self, tier: str) -> None:
+        cap = self._prot_cap[tier]
+        prot = self._prot[tier]
+        prob = self._prob[tier]
+        while len(prot) > cap:
+            demoted_key, _ = prot.popitem(last=False)
+            pos = self._next_pos()
+            prob[demoted_key] = pos
+            prob.move_to_end(demoted_key)
+            self._push_leaf(tier, demoted_key)
+
+    def on_insert(self, tier: str, key: str, now_ms: float, *, is_promotion: bool = False, is_prefetch: bool = False) -> None:
+        del now_ms
+        pos = self._next_pos()
+        self._prob[tier].pop(key, None)
+        self._prot[tier].pop(key, None)
+        if (is_promotion or is_prefetch) and self._prot_cap[tier] > 0:
+            self._prot[tier][key] = pos
+            self._prot[tier].move_to_end(key)
+            self._demote_protected_overflow(tier)
+        else:
+            self._prob[tier][key] = pos
+            self._prob[tier].move_to_end(key)
+        self._push_leaf(tier, key)
+
+    def on_hit(self, tier: str, key: str, now_ms: float) -> None:
+        del now_ms
+        pos = self._next_pos()
+        if key in self._prob[tier]:
+            self._prob[tier].pop(key, None)
+            if self._prot_cap[tier] > 0:
+                self._prot[tier][key] = pos
+                self._prot[tier].move_to_end(key)
+                self._demote_protected_overflow(tier)
+            else:
+                self._prob[tier][key] = pos
+                self._prob[tier].move_to_end(key)
+            self._push_leaf(tier, key)
+        elif key in self._prot[tier]:
+            self._prot[tier][key] = pos
+            self._prot[tier].move_to_end(key)
+            self._push_leaf(tier, key)
+
+    def on_remove(self, tier: str, key: str) -> None:
+        self._prob[tier].pop(key, None)
+        self._prot[tier].pop(key, None)
+
+    def on_become_leaf(self, tier: str, key: str) -> None:
+        self._push_leaf(tier, key)
+
+    def _pop_from(self, tier: str, now_ms: float, *, from_prob: bool) -> str | None:
+        heap = self._prob_heap[tier] if from_prob else self._prot_heap[tier]
+        seg = self._prob[tier] if from_prob else self._prot[tier]
+        ctx, blocks = self.ctx, self.ctx.blocks
+        skipped: list[tuple[int, str]] = []
+        victim: str | None = None
+        while heap:
+            pos, key = heapq.heappop(heap)
+            if seg.get(key) != pos or not ctx.is_tier_leaf(tier, key):
+                continue
+            rec = blocks[key]
+            if rec.ref_count > 0 or rec.ready_ms > now_ms:
+                skipped.append((pos, key))
+                continue
+            victim = key
+            break
+        for item in skipped:
+            heapq.heappush(heap, item)
+        return victim
+
+    def select_victim(self, tier: str, now_ms: float) -> str:
+        for from_prob in (True, False):
+            v = self._pop_from(tier, now_ms, from_prob=from_prob)
+            if v is not None:
+                return v
+        return self._fallback_leaf_scan(
+            tier,
+            now_ms,
+            lambda k: (0 if k in self._prob[tier] else 1, self._prob[tier].get(k, self._prot[tier].get(k, 0))),
+        )
+
+
+class TLRUPolicy(_RadixPolicyBase):
+    """Leaf-first Time-aware / TTL-weighted LRU (SGLang Topic 3.2 ``tlru``).
+
+    Tracks exact per-block access timestamps and TTL deadlines (default ``default_ttl_ms``
+    or event-provided ``ttl_ms``). Eviction prioritizes TTL-expired leaves (oldest expiry
+    first), followed by active leaves with the earliest ``last_access_ms`` weighted by
+    remaining TTL headroom (preserving hot/longer-TTL prefixes over stale scans).
+    """
+
+    name = "TLRU"
+
+    def __init__(self, *, default_ttl_ms: float = 15_000.0, name: str = "TLRU") -> None:
+        super().__init__()
+        if default_ttl_ms <= 0.0:
+            raise ValueError(f"default_ttl_ms must be > 0, got {default_ttl_ms}")
+        self._default_ttl_ms = float(default_ttl_ms)
+        self.name = name
+
+    def _reset_state(self) -> None:
+        self._clock: int = 0
+        self._last_access_ms: dict[str, dict[str, float]] = {t: {} for t in TIERS}
+        self._expiry_ms: dict[str, dict[str, float]] = {t: {} for t in TIERS}
+        self._pos: dict[str, dict[str, int]] = {t: {} for t in TIERS}
+        self._key_ttl_ms: dict[str, float] = {}
+        self._exp_heap: dict[str, list[tuple[float, int, str]]] = {t: [] for t in TIERS}
+        self._lru_heap: dict[str, list[tuple[float, int, str]]] = {t: [] for t in TIERS}
+
+    def _next_pos(self) -> int:
+        self._clock += 1
+        return self._clock
+
+    def _push_leaf(self, tier: str, key: str) -> None:
+        if not self.ctx.is_tier_leaf(tier, key):
+            return
+        pos = self._pos[tier].get(key)
+        if pos is None:
+            return
+        exp = self._expiry_ms[tier][key]
+        acc = self._last_access_ms[tier][key]
+        heapq.heappush(self._exp_heap[tier], (exp, pos, key))
+        heapq.heappush(self._lru_heap[tier], (acc, pos, key))
+
+    def on_llm_step_start(self, event: TraceEvent, prompt_keys: Sequence[str], now_ms: float) -> None:
+        del now_ms
+        if event.ttl_ms is not None:
+            for k in prompt_keys:
+                self._key_ttl_ms[k] = event.ttl_ms
+
+    def on_tool_call_emit(self, event: TraceEvent, prefix_keys: Sequence[str], now_ms: float) -> None:
+        ttl = event.ttl_ms if event.ttl_ms is not None else max(self._default_ttl_ms, event.expected_tool_wait_ms * 1.5)
+        for k in prefix_keys:
+            self._key_ttl_ms[k] = max(self._key_ttl_ms.get(k, 0.0), ttl)
+            rec = self.ctx.blocks.get(k)
+            if rec is not None and rec.tier is not None and k in self._expiry_ms[rec.tier]:
+                self._expiry_ms[rec.tier][k] = max(self._expiry_ms[rec.tier][k], now_ms + ttl)
+
+    def on_insert(self, tier: str, key: str, now_ms: float, *, is_promotion: bool = False, is_prefetch: bool = False) -> None:
+        del is_promotion, is_prefetch
+        pos = self._next_pos()
+        ttl = self._key_ttl_ms.get(key, self._default_ttl_ms)
+        self._pos[tier][key] = pos
+        self._last_access_ms[tier][key] = now_ms
+        self._expiry_ms[tier][key] = now_ms + ttl
+        self._push_leaf(tier, key)
+
+    def on_hit(self, tier: str, key: str, now_ms: float) -> None:
+        if key not in self._pos[tier]:
+            return
+        pos = self._next_pos()
+        ttl = self._key_ttl_ms.get(key, self._default_ttl_ms)
+        self._pos[tier][key] = pos
+        self._last_access_ms[tier][key] = now_ms
+        self._expiry_ms[tier][key] = now_ms + ttl
+        self._push_leaf(tier, key)
+
+    def on_remove(self, tier: str, key: str) -> None:
+        self._pos[tier].pop(key, None)
+        self._last_access_ms[tier].pop(key, None)
+        self._expiry_ms[tier].pop(key, None)
+
+    def on_become_leaf(self, tier: str, key: str) -> None:
+        self._push_leaf(tier, key)
+
+    def select_victim(self, tier: str, now_ms: float) -> str:
+        ctx, blocks = self.ctx, self.ctx.blocks
+        pos_map = self._pos[tier]
+        exp_map = self._expiry_ms[tier]
+
+        # 1. Evict any TTL-expired leaf first (earliest expiry first)
+        skipped_exp: list[tuple[float, int, str]] = []
+        exp_heap = self._exp_heap[tier]
+        while exp_heap:
+            exp, pos, key = exp_heap[0]
+            if pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key):
+                heapq.heappop(exp_heap)
+                continue
+            cur_exp = exp_map.get(key, exp)
+            if cur_exp > exp + 1e-12:
+                heapq.heappop(exp_heap)
+                heapq.heappush(exp_heap, (cur_exp, pos, key))
+                continue
+            if cur_exp > now_ms:
+                break
+            heapq.heappop(exp_heap)
+            rec = blocks[key]
+            if rec.ref_count > 0 or rec.ready_ms > now_ms:
+                skipped_exp.append((cur_exp, pos, key))
+                continue
+            for item in skipped_exp:
+                heapq.heappush(exp_heap, item)
+            return key
+        for item in skipped_exp:
+            heapq.heappush(exp_heap, item)
+
+        # 2. Otherwise evict oldest accessed leaf (LRU tie-broken by earliest expiry)
+        skipped_lru: list[tuple[float, int, str]] = []
+        lru_heap = self._lru_heap[tier]
+        victim: str | None = None
+        while lru_heap:
+            acc, pos, key = heapq.heappop(lru_heap)
+            if pos_map.get(key) != pos or not ctx.is_tier_leaf(tier, key):
+                continue
+            rec = blocks[key]
+            if rec.ref_count > 0 or rec.ready_ms > now_ms:
+                skipped_lru.append((acc, pos, key))
+                continue
+            victim = key
+            break
+        for item in skipped_lru:
+            heapq.heappush(lru_heap, item)
+        if victim is not None:
+            return victim
+        return self._fallback_leaf_scan(
+            tier,
+            now_ms,
+            lambda k: (0 if exp_map.get(k, math.inf) <= now_ms else 1, self._last_access_ms[tier].get(k, 0.0), pos_map.get(k, 0)),
+        )
+
+
+class PriorityRadixPolicy(_RadixPolicyBase):
+    """Leaf-first Priority-aware Radix LRU (SGLang Topic 3.2 ``priority``).
+
+    Assigns integer priority classes to prefix blocks (honoring explicit ``TraceEvent.priority``
+    when non-zero, or deriving causal phase priority: shared/tool/fanout > reasoning >
+    speculative > single-turn init). Evicts the lowest-priority evictable leaf first,
+    breaking ties by oldest LRU access order.
+    """
+
+    name = "Priority"
+    _PHASE_DEFAULT_PRIORITY: dict[str, int] = {
+        "INIT_SYSTEM": 1,
+        "SPECULATIVE_BRANCH": 1,
+        "REASONING_STEP": 2,
+        "SYNTHESIS": 2,
+        "TOOL_WAIT_RESUME": 3,
+        "SUBAGENT_TASK": 3,
+    }
+
+    def __init__(self, *, name: str = "Priority") -> None:
+        super().__init__()
+        self.name = name
+
+    def _reset_state(self) -> None:
+        self._clock: int = 0
+        self._priority: dict[str, int] = {}
+        self._pos: dict[str, dict[str, int]] = {t: {} for t in TIERS}
+        self._heap: dict[str, list[tuple[int, int, str]]] = {t: [] for t in TIERS}
+
+    def _next_pos(self) -> int:
+        self._clock += 1
+        return self._clock
+
+    def _push_leaf(self, tier: str, key: str) -> None:
+        if not self.ctx.is_tier_leaf(tier, key):
+            return
+        pos = self._pos[tier].get(key)
+        if pos is None:
+            return
+        prio = self._priority.get(key, 1)
+        heapq.heappush(self._heap[tier], (prio, pos, key))
+
+    def on_llm_step_start(self, event: TraceEvent, prompt_keys: Sequence[str], now_ms: float) -> None:
+        del now_ms
+        step_prio = event.priority if event.priority != 0 else self._PHASE_DEFAULT_PRIORITY.get(event.phase, 1)
+        for k in prompt_keys:
+            prev = self._priority.get(k)
+            if prev is None or step_prio > prev:
+                self._priority[k] = step_prio
+
+    def on_tool_call_emit(self, event: TraceEvent, prefix_keys: Sequence[str], now_ms: float) -> None:
+        del now_ms
+        boost = event.priority if event.priority != 0 else 3
+        for k in prefix_keys:
+            if boost > self._priority.get(k, 0):
+                self._priority[k] = boost
+                rec = self.ctx.blocks.get(k)
+                if rec is not None and rec.tier is not None:
+                    self._push_leaf(rec.tier, k)
+
+    def on_subagent_fanout(self, event: TraceEvent, prefix_keys: Sequence[str], now_ms: float) -> None:
+        del now_ms
+        boost = event.priority if event.priority != 0 else 4
+        for k in prefix_keys:
+            if boost > self._priority.get(k, 0):
+                self._priority[k] = boost
+                rec = self.ctx.blocks.get(k)
+                if rec is not None and rec.tier is not None:
+                    self._push_leaf(rec.tier, k)
+
+    def on_session_complete(
+        self,
+        event: TraceEvent,
+        private_suffix_keys: Sequence[str],
+        unshared_prompt_keys: Sequence[str],
+        session_all_keys: Sequence[str],
+        now_ms: float,
+    ) -> None:
+        del event, session_all_keys, now_ms
+        for k in private_suffix_keys:
+            self._priority[k] = 0
+            rec = self.ctx.blocks.get(k)
+            if rec is not None and rec.tier is not None:
+                self._push_leaf(rec.tier, k)
+        for k in unshared_prompt_keys:
+            self._priority[k] = min(self._priority.get(k, 1), 0)
+            rec = self.ctx.blocks.get(k)
+            if rec is not None and rec.tier is not None:
+                self._push_leaf(rec.tier, k)
+
+    def on_insert(self, tier: str, key: str, now_ms: float, *, is_promotion: bool = False, is_prefetch: bool = False) -> None:
+        del now_ms, is_promotion, is_prefetch
+        pos = self._next_pos()
+        self._pos[tier][key] = pos
+        self._priority.setdefault(key, 1)
+        self._push_leaf(tier, key)
+
+    def on_hit(self, tier: str, key: str, now_ms: float) -> None:
+        del now_ms
+        if key not in self._pos[tier]:
+            return
+        self._pos[tier][key] = self._next_pos()
+        self._push_leaf(tier, key)
+
+    def on_remove(self, tier: str, key: str) -> None:
+        self._pos[tier].pop(key, None)
+
+    def on_become_leaf(self, tier: str, key: str) -> None:
+        self._push_leaf(tier, key)
+
+    def select_victim(self, tier: str, now_ms: float) -> str:
+        ctx, blocks = self.ctx, self.ctx.blocks
+        pos_map = self._pos[tier]
+        heap = self._heap[tier]
+        skipped: list[tuple[int, int, str]] = []
+        victim: str | None = None
+        while heap:
+            prio, pos, key = heapq.heappop(heap)
+            if pos_map.get(key) != pos or self._priority.get(key, 1) != prio or not ctx.is_tier_leaf(tier, key):
+                continue
+            rec = blocks[key]
+            if rec.ref_count > 0 or rec.ready_ms > now_ms:
+                skipped.append((prio, pos, key))
+                continue
+            victim = key
+            break
+        for item in skipped:
+            heapq.heappush(heap, item)
+        if victim is not None:
+            return victim
+        return self._fallback_leaf_scan(tier, now_ms, lambda k: (self._priority.get(k, 1), pos_map.get(k, 0)))
 
 
 class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
@@ -988,14 +1392,22 @@ class PhaseGuardKVPolicy(S3FIFOPrefixPolicy):
 
 
 def create_policy(name: str) -> CachePolicy:
-    """Instantiate one of the 6 supported policies by canonical name."""
-    mapping: dict[str, type[CachePolicy]] = {
+    """Instantiate one of the supported policies by canonical or SGLang Topic 3.2 name."""
+    mapping: dict[str, Callable[[], CachePolicy]] = {
         "FIFO": FIFOPolicy,
         "LRU": LRUPolicy,
         "LFU": LFUPolicy,
         "RadixLRU": RadixLRUPolicy,
         "S3FIFO-Prefix": S3FIFOPrefixPolicy,
         "PhaseGuard-KV": PhaseGuardKVPolicy,
+        "SLRU": SLRUPolicy,
+        "TLRU": TLRUPolicy,
+        "Priority": PriorityRadixPolicy,
+        # SGLang Topic 3.2 lowercase canonical eviction policy names (all leaf-first Radix)
+        "lru": lambda: RadixLRUPolicy(name="lru"),
+        "slru": lambda: SLRUPolicy(name="slru"),
+        "tlru": lambda: TLRUPolicy(name="tlru"),
+        "priority": lambda: PriorityRadixPolicy(name="priority"),
     }
     if name not in mapping:
         raise ValueError(f"Unknown policy {name!r}; expected one of {list(mapping.keys())}")

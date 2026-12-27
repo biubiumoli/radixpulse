@@ -450,8 +450,9 @@ def detect_and_load_trace(
     shared_system_blocks: int = 0,
     inherit_session_history: bool = False,
 ) -> list[TraceEvent]:
-    """Load a trace file in RadixPulse JSONL, Mooncake FAST'25 JSONL, or BurstGPT/vLLM CSV format."""
+    """Load a trace file in RadixPulse JSONL, SGLang agentic-trace JSONL, Mooncake JSONL, or BurstGPT CSV."""
     from .schema import load_trace_jsonl
+    from .sglang_trace import load_sglang_agentic_trace_jsonl, sglang_sessions_to_trace_events
 
     in_path = Path(path)
     chosen = fmt.lower().strip()
@@ -464,13 +465,18 @@ def detect_and_load_trace(
             if not first_line:
                 return []
             sample = json.loads(first_line)
-            if isinstance(sample, dict) and "hash_ids" in sample and "input_length" in sample:
+            if isinstance(sample, dict) and ("turns" in sample or "conversations" in sample or "messages" in sample):
+                chosen = "sglang-agentic"
+            elif isinstance(sample, dict) and "hash_ids" in sample and "input_length" in sample:
                 chosen = "mooncake"
             else:
                 chosen = "radixpulse"
 
     if chosen == "radixpulse":
         return load_trace_jsonl(in_path)
+    if chosen in ("sglang-agentic", "sglang_agentic", "agentic-trace"):
+        sessions = load_sglang_agentic_trace_jsonl(in_path)
+        return sglang_sessions_to_trace_events(sessions)
     if chosen == "mooncake":
         return load_mooncake_jsonl(in_path)
     if chosen == "burstgpt":
@@ -479,4 +485,6 @@ def detect_and_load_trace(
             shared_system_blocks=shared_system_blocks,
             inherit_session_history=inherit_session_history,
         )
-    raise ValueError(f"Unsupported trace format: {fmt!r} (expected auto, radixpulse, mooncake, burstgpt)")
+    raise ValueError(
+        f"Unsupported trace format: {fmt!r} (expected auto, radixpulse, sglang-agentic, mooncake, burstgpt)"
+    )

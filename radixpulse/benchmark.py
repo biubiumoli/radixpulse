@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .adapters import export_mooncake_jsonl, load_mooncake_jsonl_with_metadata
-from .policies import POLICY_NAMES, PhaseGuardKVPolicy
+from .policies import POLICY_NAMES, SGLANG_T32_POLICIES, PhaseGuardKVPolicy
 from .schema import (
     GIB,
     MODEL_PROFILES,
@@ -19,6 +19,11 @@ from .schema import (
     SignalNoiseConfig,
     TraceEvent,
     make_model_hardware_config,
+)
+from .sglang_trace import (
+    evaluate_sglang_t32_matrix,
+    export_sglang_agentic_trace_jsonl,
+    load_sglang_agentic_trace_jsonl_with_metadata,
 )
 from .simulator import (
     KVCacheSimulator,
@@ -66,6 +71,9 @@ CSV_FIELDS: tuple[str, ...] = (
     "peak_l3_used_bytes",
     "peak_l1_pinned_bytes",
     "non_pinned_l1_hit_rate",
+    "background_step_count",
+    "background_ttft_mean_ms",
+    "background_ttft_p95_ms",
     "live_evictions",
     "demand_stall_attributed_to_prefetch_ms",
     "shed_reuse_recompute_gib",
@@ -355,6 +363,8 @@ def _run_cross_model_generalization(seed: int, *, verify_invariants: bool = Fals
                 "phaseguard_l1_hit_rate": round(r_pg.l1_hit_rate, 6),
                 "phaseguard_non_pinned_l1_hit_rate": round(r_pg.non_pinned_l1_hit_rate, 6),
                 "radix_lru_non_pinned_l1_hit_rate": round(r_rl.non_pinned_l1_hit_rate, 6),
+                "phaseguard_background_ttft_p95_ms": round(r_pg.background_ttft_p95_ms, 3),
+                "radix_lru_background_ttft_p95_ms": round(r_rl.background_ttft_p95_ms, 3),
                 "phaseguard_prefetch_waste_rate": round(r_pg.prefetch_waste_rate, 6),
                 "phaseguard_demand_stall_from_pf_ms": round(r_pg.demand_stall_attributed_to_prefetch_ms, 3),
                 "policy_diagnostics": r_pg.policy_diagnostics,
@@ -724,7 +734,7 @@ def run_benchmark_suite(
     # 9. Chunked prefill compute-transfer overlap comparison
     overlap_rows = _run_chunked_prefill_overlap_comparison(traces, cfg, ablation_lookup)
 
-    # 10. Honest cost & side-effects attribution summary (Solved X -> Caused Y)
+    # 10. Honest cost & side-effects attribution summary (Solved X -> Caused Y, strictly stratified background class)
     cost_side_effects: list[dict[str, Any]] = []
     for regime in PRODUCTION_REGIMES:
         rl = ablation_lookup[(regime, "RadixLRU")]
@@ -732,11 +742,16 @@ def run_benchmark_suite(
         cost_side_effects.append(
             {
                 "regime": regime,
+                "background_step_count": rl["background_step_count"],
                 "radix_lru_non_pinned_l1_hit_rate": rl["non_pinned_l1_hit_rate"],
                 "phaseguard_non_pinned_l1_hit_rate": pg["non_pinned_l1_hit_rate"],
                 "non_pinned_l1_delta_pp": round(
                     (pg["non_pinned_l1_hit_rate"] - rl["non_pinned_l1_hit_rate"]) * 100.0, 2
                 ),
+                "radix_lru_background_ttft_mean_ms": rl["background_ttft_mean_ms"],
+                "phaseguard_background_ttft_mean_ms": pg["background_ttft_mean_ms"],
+                "radix_lru_background_ttft_p95_ms": rl["background_ttft_p95_ms"],
+                "phaseguard_background_ttft_p95_ms": pg["background_ttft_p95_ms"],
                 "radix_lru_live_evictions": rl["live_evictions"],
                 "phaseguard_live_evictions": pg["live_evictions"],
                 "demand_stall_attributed_to_prefetch_ms": pg["demand_stall_attributed_to_prefetch_ms"],
@@ -748,18 +763,38 @@ def run_benchmark_suite(
             }
         )
 
+    # 11. SGLang Topic 3.2 Closed-Loop Pure-CPU 4-Policy x Capacity Matrix (lru, slru, tlru, priority + PhaseGuard-KV)
+    sglang_trace_sample_path = out_dir / "sglang_agentic_trace_sample.jsonl"
+    export_sglang_agentic_trace_jsonl(traces[SWEEP_REGIME], sglang_trace_sample_path, page_size=cfg.block_size_tokens)
+    sglang_sessions, sglang_trace_meta = load_sglang_agentic_trace_jsonl_with_metadata(
+        sglang_trace_sample_path, page_size=cfg.block_size_tokens
+    )
+    sglang_t32_matrix = evaluate_sglang_t32_matrix(
+        sglang_sessions,
+        capacities_gib=(4.0, 8.0, 16.0),
+        policies=SGLANG_T32_POLICIES + ("PhaseGuard-KV",),
+        base_config=cfg,
+        l1_only_sglang_mode=True,
+    )
+
     summary_payload: dict[str, Any] = {
         "metadata": {
             "package": "radixpulse",
-            "version": "4.0.0",
+            "version": "4.2.0",
             "seed": seed,
             "total_runs": len(ablation_rows) + len(sweep_rows) + len(sanity_rows),
             "production_regimes": list(PRODUCTION_REGIMES),
             "policies": list(POLICY_NAMES),
+            "sglang_t32_policies": list(SGLANG_T32_POLICIES),
             "sweep_regime": SWEEP_REGIME,
             "sweep_l1_gib": list(SWEEP_L1_GIB_VALUES),
             "pathological_regime": PATHOLOGICAL_REGIME,
-            "open_trace_formats": ["radixpulse_jsonl", "mooncake_fast25_jsonl", "vllm_burstgpt_csv"],
+            "open_trace_formats": [
+                "radixpulse_jsonl",
+                "sglang_agentic_trace_jsonl",
+                "mooncake_fast25_jsonl",
+                "vllm_burstgpt_csv",
+            ],
             "zero_sharing_sanity_passed": sanity_passed,
             "zero_sharing_p95_ms": round(base_p95, 6),
             "zero_sharing_num_requests": len(zero_events),
@@ -768,6 +803,7 @@ def run_benchmark_suite(
             "radix_lru_baseline_note": "Leaf-Priority Radix Attention approx.",
             "mooncake_compat_note": "Mooncake FAST'25 JSONL Schema Compatible (Self-Roundtrip Verified; Real Cluster Calibration Planned for Phase 2)",
             "mooncake_adapter_metadata": mooncake_adapter_meta.to_dict(),
+            "sglang_agentic_trace_metadata": sglang_trace_meta.to_dict(),
         },
         "hardware_config": cfg.to_dict(),
         "headline_comparisons": headline,
@@ -782,6 +818,7 @@ def run_benchmark_suite(
         "pareto_grid_sensitivity": pareto_sensitivity,
         "chunked_prefill_overlap_comparison": overlap_rows,
         "cost_side_effects_summary": cost_side_effects,
+        "sglang_t32_policy_matrix": sglang_t32_matrix,
     }
 
     (out_dir / "benchmark_summary.json").write_text(

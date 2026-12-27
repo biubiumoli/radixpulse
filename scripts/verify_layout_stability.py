@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playwright 5-viewport zero-jitter, pixel-alignment, zero-clipping & visual-evidence verifier for RadixPulse v4.1."""
+"""Playwright 5-viewport zero-jitter, pixel-alignment, zero-clipping & visual-evidence verifier for RadixPulse v4.2."""
 
 from __future__ import annotations
 
@@ -487,7 +487,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", type=str, default=None)
     parser.add_argument("--web-dir", type=pathlib.Path, default=pathlib.Path("web"))
-    parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("../qc_evidence/v41_release"))
+    parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("../qc_evidence/v42_release"))
     parser.add_argument("--prefix", type=str, default="local")
     parser.add_argument("--no-shots", action="store_true")
     args = parser.parse_args()

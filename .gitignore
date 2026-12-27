@@ -8,5 +8,7 @@ qc-screens/
 traces/
 .wrangler/
 .pytest_cache/
+*.egg-info/
+build/
 *.tmp
 _audit_pack/

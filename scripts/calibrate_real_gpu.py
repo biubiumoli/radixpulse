@@ -264,11 +264,14 @@ def main() -> int:
     sim_7b_s3 = simulate_trace(evts_7b_mixed, policy="S3FIFO-Prefix", config=cfg_3tier_real, verify_invariants=True)
     sim_7b_pg = simulate_trace(evts_7b_mixed, policy="PhaseGuard-KV", config=cfg_3tier_real, verify_invariants=True)
 
-    # First-principles compute-vs-fetch crossover: L3 SSD only pays off when l3_bw > kv_bpt * prefill_tok_s
+    # First-principles full 2-hop compute-vs-fetch crossover:
+    # t_fetch(B) = l3_overhead_ms + (block_bytes / 1e9) / B * 1000 + l2_blk_ms == t_recompute
+    # => B* = (block_bytes / 1e9 * 1000) / (t_recompute - l3_overhead_ms - l2_blk_ms)
     recomp_blk_ms = cfg_3tier_real.block_recompute_ms()
     l2_blk_ms = cfg_3tier_real.block_l2_fetch_ms()
     l3_blk_ms = cfg_3tier_real.block_l3_fetch_ms()
-    l3_breakeven_gb_s = (cfg_3tier_real.kv_bytes_per_token * cfg_3tier_real.prefill_tokens_per_s) / 1e9
+    l3_breakeven_gb_s = cfg_3tier_real.l3_breakeven_bw_gb_s(include_overhead=True)
+    l3_breakeven_zero_ov_gb_s = cfg_3tier_real.l3_breakeven_bw_gb_s(include_overhead=False)
     l3_bypass_recommended = l3_blk_ms > recomp_blk_ms
 
     cfg_2tier_bypass = replace(cfg_3tier_real, l3_ssd_capacity_bytes=0)
@@ -338,7 +341,9 @@ def main() -> int:
             "block_l3_fetch_ms": round(l3_blk_ms, 4),
             "l2_speedup_over_recompute_x": round(recomp_blk_ms / max(1e-9, l2_blk_ms), 2),
             "l3_slowdown_vs_recompute_x": round(l3_blk_ms / max(1e-9, recomp_blk_ms), 2),
-            "l3_breakeven_bw_gb_s": round(l3_breakeven_gb_s, 3),
+            "l3_breakeven_bw_gb_s": round(l3_breakeven_gb_s, 3) if math.isfinite(l3_breakeven_gb_s) else None,
+            "l3_breakeven_bw_zero_overhead_gb_s": round(l3_breakeven_zero_ov_gb_s, 3) if math.isfinite(l3_breakeven_zero_ov_gb_s) else None,
+            "l3_breakeven_formula": "B* = (block_bytes / 1e9 * 1000) / (t_recompute - l3_overhead_ms - l2_blk_ms)",
             "measured_l3_bw_gb_s": round(cfg_3tier_real.l3_nvme_bw_bytes_per_s / 1e9, 3),
             "l3_bypass_recommended": l3_bypass_recommended,
             "two_tier_l3_bypass_radix_lru": sim_2t_rl.summary_dict(),
@@ -364,7 +369,7 @@ def main() -> int:
         "# Real NVIDIA A100-40GB GPU Validation & Simulator Calibration (`REAL_GPU_VALIDATION.md`)",
         "",
         f"- **Hardware**: `{raw['system']['gpu_smi']}` (`PyTorch {raw['system']['torch_version']}`, `vLLM {p2.get('install', {}).get('vllm_version')}`)",
-        f"- **Model**: `{raw['model_id']}` BF16 (`57,344 B/token`, `896 KiB / 16-token block`)",
+        f"- **Model**: `{raw['model_id']}` BF16 (`2 (K,V) × 28L × 4 KV heads × 128d × 2B = 57,344 B/token`, `896 KiB / 16-token block`)",
         "",
         "## 1. Phase 1 Measured Hardware Constants vs Analytical Baseline Assumptions",
         "",
@@ -411,7 +416,7 @@ def main() -> int:
             "",
             "## 3. Calibrated 3-Tier Projection & First-Principles L3 Compute-vs-Fetch Crossover (`Qwen2.5-7B`, L1 = 1.75 GiB)",
             "",
-            f"- **Per-block physical cost on real A100 + `pd-ssd`**: `recompute = {recomp_blk_ms:.4f} ms`, `L2 PCIe fetch = {l2_blk_ms:.4f} ms` (**{recomp_blk_ms/l2_blk_ms:.1f}× faster than recompute**), `L3 pd-ssd fetch = {l3_blk_ms:.4f} ms` (**{l3_blk_ms/recomp_blk_ms:.1f}× SLOWER than recompute**). Minimum profitable L3 bandwidth for 7B BF16 on A100 = **`{l3_breakeven_gb_s:.3f} GB/s`** vs measured `pd-ssd` **`{cfg_3tier_real.l3_nvme_bw_bytes_per_s/1e9:.3f} GB/s`** -> **L3 bypass recommended (`{l3_bypass_recommended}`)**.",
+            f"- **Per-block physical cost on real A100 + `pd-ssd`**: `recompute = {recomp_blk_ms:.4f} ms`, `L2 PCIe fetch = {l2_blk_ms:.4f} ms` (**{recomp_blk_ms/l2_blk_ms:.1f}× faster than recompute**), `L3 pd-ssd fetch = {l3_blk_ms:.4f} ms` (**{l3_blk_ms/recomp_blk_ms:.1f}× SLOWER than recompute**). Exact full 2-hop break-even L3 bandwidth (`B* = (block_bytes / 1e9 × 1000) / (t_recompute - l3_overhead_ms - l2_blk_ms)`) for 7B BF16 on A100 = **`{l3_breakeven_gb_s:.3f} GB/s`** (amortized zero-overhead 2-hop lower bound: `{l3_breakeven_zero_ov_gb_s:.3f} GB/s`) vs measured `pd-ssd` **`{cfg_3tier_real.l3_nvme_bw_bytes_per_s/1e9:.3f} GB/s`** -> **L3 bypass recommended (`{l3_bypass_recommended}`)**.",
             f"- **Naive 3-Tier (offloading to `0.331 GB/s` `pd-ssd`)** *(severe L3 latency inversion)*: `RadixLRU` P95 = **`{sim_7b_rl.ttft_p95_ms:.2f} ms`** (`{sim_7b_rl.l3_read_gib:.3f} GiB` L3 read), `S3FIFO-Prefix` P95 = **`{sim_7b_s3.ttft_p95_ms:.2f} ms`**, `PhaseGuard-KV v3` P95 = **`{sim_7b_pg.ttft_p95_ms:.2f} ms`** (**`-{final_payload['calibrated_3tier_7b_simulation_projection']['p95_reduction_vs_radix_pct']:.2f}%`**, `{sim_7b_pg.l3_read_gib:.3f} GiB` L3 read).",
             f"- **First-Principles Gated 2-Tier (L3 bypassed because `fetch > recompute`, HBM + PCIe DRAM only)**: `RadixLRU` P95 = **`{sim_2t_rl.ttft_p95_ms:.2f} ms`** (mean `{sim_2t_rl.ttft_mean_ms:.2f} ms`), `S3FIFO-Prefix` P95 = **`{sim_2t_s3.ttft_p95_ms:.2f} ms`**, `PhaseGuard-KV v3` P95 = **`{sim_2t_pg.ttft_p95_ms:.2f} ms`** (**`-{final_payload['compute_vs_fetch_crossover_and_l3_bypass']['two_tier_p95_reduction_vs_radix_pct']:.2f}%`** vs `RadixLRU`, mean `{sim_2t_pg.ttft_mean_ms:.2f} ms`, recompute `{sim_2t_rl.recompute_rate*100:.2f}% -> {sim_2t_pg.recompute_rate*100:.2f}%`).",
             "",

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RadixPulse v4.1 — Agentic KV-Cache Live Race, Real A100 vLLM Proof &amp; Physics Workbench</title>
+  <title>RadixPulse v4.2 — SGLang T3.2 Agentic KV-Cache Simulator, Real A100 vLLM Proof &amp; Physics Workbench</title>
   <meta name="description" content="Real-time 60fps Radix-Tree & 3-tier KV-cache race console with 10s guided incident walkthrough, live NVIDIA A100-40GB vLLM HBM eviction proof, core mechanisms, and interactive L3 break-even physics workbench." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230B0E14'/%3E%3Ccircle cx='16' cy='7' r='3' fill='%23FF5A36'/%3E%3Cpath d='M16 10 L9 18 M16 10 L23 18 M9 18 L6 25 M23 18 L26 25' stroke='%2338BDF8' stroke-width='2' fill='none'/%3E%3Ccircle cx='9' cy='18' r='2.5' fill='%2310B981'/%3E%3Ccircle cx='23' cy='18' r='2.5' fill='%23FF5A36'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
@@ -16,7 +16,7 @@
         <div class="brand-row">
           <span class="live-dot" id="live-dot" aria-hidden="true"></span>
           <h1 class="brand-title">RadixPulse</h1>
-          <span class="version-tag">v4.1</span>
+          <span class="version-tag">v4.2</span>
           <span class="kicker-sep" aria-hidden="true">/</span>
           <span class="brand-kicker" data-i18n="kicker">MODELSCOPE AI OPEN 2027 · T3.2 推理经济性</span>
         </div>
@@ -36,10 +36,13 @@
     </header>
 
     <main id="main-content">
-      <!-- HERO SECTION: 1-SENTENCE LEAD + 3 CRISP KPI CARDS + DRAMATIC LIVE DUAL-ENGINE RACE -->
+      <!-- HERO SECTION: 1-SENTENCE LEAD + PROMOTED 10S TOUR CTA + 3 CRISP KPI CARDS + LIVE DUAL-ENGINE RACE -->
       <section class="band band-race" aria-labelledby="hero-heading">
         <div class="hero-intro">
-          <p class="hero-lead" data-i18n="hero_lead">当 AI Agent 停顿等工具时，传统缓存把热 KV 误踢出显存；点击 10 秒事故导览并下滚核验 <code>PhaseGuard-KV</code> 真机 A100 驱逐实证。</p>
+          <div class="hero-lead-row">
+            <p class="hero-lead" data-i18n="hero_lead">当 AI Agent 停顿等工具时，传统缓存把热 KV 误踢出显存；点击 10 秒事故导览并下滚核验 <code>PhaseGuard-KV</code> 真机 A100 驱逐实证。</p>
+            <button type="button" id="btn-guided-story" class="btn-ctrl btn-guided btn-guided-hero" data-i18n="btn_guided_story">▶ 10 秒看懂完整事故</button>
+          </div>
           <div class="hero-kpi-row" aria-label="Headline verified impact">
             <div class="hero-kpi-card hero-kpi-primary">
               <span class="hk-label" data-i18n="hk1_label">混合潮汐 P95 尾延迟降幅</span>
@@ -52,8 +55,8 @@
               <span id="hk2-sub" class="hk-sub">实卡 KV 池饱和驱逐 · 0.04 pp 校准</span>
             </div>
             <div class="hero-kpi-card hero-kpi-secondary">
-              <span class="hk-label" data-i18n="hk3_label">慢盘 L3 临界带宽与旁路</span>
-              <strong id="hk3-val" class="hk-val">1.094 GB/s</strong>
+              <span class="hk-label" data-i18n="hk3_label">慢盘 L3 2-Hop 临界带宽与旁路</span>
+              <strong id="hk3-val" class="hk-val">2.188 GB/s</strong>
               <span id="hk3-sub" class="hk-sub">慢盘倒挂 3.8× · 旁路降 -29.2%</span>
             </div>
           </div>
@@ -122,7 +125,6 @@
           <div class="race-footer">
             <div class="transport-row">
               <div class="transport-btns">
-                <button type="button" id="btn-guided-story" class="btn-ctrl btn-guided" data-i18n="btn_guided_story">▶ 10 秒看懂完整事故</button>
                 <button type="button" id="btn-play" class="btn-ctrl btn-play-active" data-i18n="btn_pause">暂停</button>
                 <button type="button" id="btn-step-prev" class="btn-ctrl" aria-label="Previous frame">-1</button>
                 <button type="button" id="btn-step-next" class="btn-ctrl" aria-label="Next frame">+1</button>
@@ -235,10 +237,10 @@
             <article class="mech-card mech-card-cutoff">
               <div class="mech-card-top">
                 <span class="mech-num">03</span>
-                <span class="mech-chip">1.094 GB/s Cutoff</span>
+                <span class="mech-chip">2.188 GB/s 2-Hop Cutoff</span>
               </div>
               <h4 class="mech-card-title" data-i18n="mech3_title">第一性原理慢盘准入门</h4>
-              <p class="mech-card-body" data-i18n="mech3_body">实测 <code>0.331 GB/s</code> 云盘慢于重算 <code>3.8×</code>，推导 <code>1.094 GB/s</code> 临界线，低于即自动旁路再降 <code>-29.15%</code>。</p>
+              <p class="mech-card-body" data-i18n="mech3_body">实测 <code>0.331 GB/s</code> 云盘慢于重算 <code>3.8×</code>，全 2-Hop 临界线 <code>2.188 GB/s</code>，低于即自动旁路再降 <code>-29.15%</code>。</p>
             </article>
           </div>
         </div>
@@ -275,7 +277,7 @@
 
         <div class="next-step-bridge">
           <span class="bridge-hint" data-i18n="bridge_to_sb_hint">想亲手检验 0.331 GB/s 慢盘为何比 GPU 重算慢 3.8×，并一键开启慢盘旁路？</span>
-          <button type="button" id="btn-bridge-to-sandbox" class="btn-bridge" data-i18n="btn_bridge_to_sandbox">下一步：去推演台亲手拖动 1.094 GB/s 慢盘红线 →</button>
+          <button type="button" id="btn-bridge-to-sandbox" class="btn-bridge" data-i18n="btn_bridge_to_sandbox">下一步：去推演台亲手拖动 2.188 GB/s 慢盘红线 →</button>
         </div>
       </section>
 
@@ -304,8 +306,8 @@
               </div>
               <div class="sb-slider-wrap">
                 <input type="range" id="sb-l3-slider" class="sb-range" min="0.20" max="8.00" step="0.001" value="0.331" />
-                <div class="sb-breakeven-pin" id="sb-breakeven-pin" title="Compute-vs-Fetch Break-Even Bandwidth">
-                  <span id="sb-breakeven-tag">临界 1.094 GB/s</span>
+                <div class="sb-breakeven-pin" id="sb-breakeven-pin" title="Exact 2-Hop Compute-vs-Fetch Break-Even Bandwidth">
+                  <span id="sb-breakeven-tag">临界 2.188 GB/s</span>
                 </div>
               </div>
               <div class="sb-preset-row">
@@ -367,7 +369,7 @@
             <div class="inversion-meter meter-danger" id="sb-meter-card">
               <div class="im-top">
                 <span class="im-kicker" id="sb-meter-kicker">L3 COMPUTE-VS-FETCH MONITOR</span>
-                <span class="im-formula" id="sb-meter-formula">l3_bw &gt; kv_bpt × eff_prefill_tps</span>
+                <span class="im-formula" id="sb-meter-formula">l3_2hop_ms &lt; recompute_ms (B* = 2.188 GB/s)</span>
               </div>
               <strong class="im-headline" id="sb-meter-headline">—</strong>
               <p class="im-detail" id="sb-meter-detail">—</p>
@@ -404,7 +406,7 @@
             <!-- PROJECTED TTFT P95 COMPARISON -->
             <div class="sb-card">
               <div class="sb-card-head">
-                <span class="deck-label" data-i18n="sb_proj_title">解析物理推演 TTFT P95（锚定仿真/真机实测曲线）</span>
+                <span class="deck-label" data-i18n="sb_proj_title">解析插值推演 TTFT P95（非全事件仿真 · 真实符号含正/负变化）</span>
                 <span id="sb-proj-tag" class="mono-dim">—</span>
               </div>
               <div class="sb-proj-grid">
@@ -651,6 +653,29 @@
               <tbody id="cross-model-tbody"></tbody>
             </table>
           </div>
+
+          <div class="robustness-sub">
+            <div class="robustness-top">
+              <span class="mc-tag mc-tag-gpu">SGLANG TOPIC 3.2 · PURE-CPU CLOSED-LOOP MATRIX (lru / slru / tlru / priority)</span>
+              <h3 class="rail-title" data-i18n="t32_mat_title">SGLang 课题 3.2 纯 CPU 闭环四策略 × 多容量命中率矩阵（<code>ClosedLoopReplayer</code>）</h3>
+              <p class="rail-sub" data-i18n="t32_mat_desc">基于 <code>sglang_agentic_trace_sample.jsonl</code> 与记录态 assistant 历史回放（<code>use_recorded_assistant_history=True</code>），纯 CPU 输出对齐 <code>sglang:cache_hit_rate</code> 的 <code>lru / slru / tlru / priority</code> 与 <code>PhaseGuard-KV</code> 命中率基准。</p>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table data-table-compact" id="t32-matrix-table">
+                <thead>
+                  <tr>
+                    <th class="num">L1 容量</th>
+                    <th data-i18n="th_policy">策略</th>
+                    <th class="num">sglang:cache_hit_rate</th>
+                    <th class="num">Cached / Prompt Tokens</th>
+                    <th class="num">TTFT Mean</th>
+                    <th class="num">TTFT P95</th>
+                  </tr>
+                </thead>
+                <tbody id="t32-matrix-tbody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
 
         <!-- SUB-TAB C: SOLVED X -> CAUSED Y COST LEDGER + DIVERGING VISUAL -->
@@ -759,7 +784,7 @@
 
     <footer class="console-footer" role="contentinfo">
       <div class="footer-left">
-        <strong>RadixPulse v4.1</strong> · Apache-2.0 · Analytical Adaptive PhaseGuard-KV + Real NVIDIA A100-40GB vLLM Eviction Proof
+        <strong>RadixPulse v4.2</strong> · Apache-2.0 · SGLang T3.2 Pure-CPU Closed-Loop Simulator (<code>lru/slru/tlru/priority</code>) + Real A100 vLLM Proof
       </div>
       <div class="footer-right">
         <span data-i18n="footer_repro">纯 Python 3 标准库内核 · 一键复现：<code>python3 -m radixpulse.cli benchmark --seed 2027 --verify-invariants</code></span>
@@ -781,8 +806,8 @@
         <div class="formula-grid">
           <div class="formula-col">
             <h3 data-i18n="mod_h1">1. 三类模型精确 KV 字节量纲与真机 A100-40GB 校准参数</h3>
-            <p class="code-line">Qwen2.5-32B: 2×64×8×128×2B = 256 KiB/tok (4 MiB/blk) | Qwen2.5-7B: 56 KiB/tok | MLA: 67.5 KiB/tok (1.65× recomp)</p>
-            <p class="code-line">L3 Break-Even: l3_bw &gt; (kv_bytes_per_token × prefill_tokens_per_s) / prefill_recompute_multiplier</p>
+            <p class="code-line">Qwen2.5-32B: 2 (K,V) × 64L × 8KV × 128d × 2B = 256 KiB/tok (4 MiB/blk) | Qwen2.5-7B: 2 (K,V) × 28L × 4KV × 128d × 2B = 56 KiB/tok | MLA: 67.5 KiB/tok (1.65× recomp)</p>
+            <p class="code-line">Exact 2-Hop L3 Break-Even: B* = (block_bytes / 1e9 × 1000) / (t_recompute - l3_overhead_ms - l2_blk_ms)  [A100 7B: 2.188 GB/s]</p>
             <p data-i18n="mod_p1">32B 解析基线采用 L1 ∈ {4, 8, 16, 32} GiB、L2 = 16 GiB（32 GB/s 全双工 PCIe）、L3 = 256 GiB（6 GB/s NVMe）。真机验证在 Vertex AI Spot NVIDIA A100-SXM4-40GB 上实测 PCIe 12.34/13.18 GB/s、pd-ssd 0.331 GB/s、DMA 干扰 +3.19%，并实装 <code>radixpulse.vllm_evictor.PhaseGuardEvictor</code> 完成 &gt;95% HBM 显存墙驱逐正面实证。</p>
           </div>
           <div class="formula-col">

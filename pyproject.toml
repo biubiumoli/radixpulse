@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "radixpulse"
-version = "4.0.0"
-description = "Deterministic Agentic KV-Cache trace corpus, Mooncake/vLLM open-trace replayer, 3-tier memory hierarchy simulator, and 60fps live policy race console."
+version = "4.2.0"
+description = "SGLang Topic 3.2 Agentic KV-Cache trace corpus (agentic-trace / AgentX Weka / Mooncake / BurstGPT), closed-loop replayer, pure-CPU multi-policy offline simulator (lru/slru/tlru/priority/PhaseGuard-KV), real A100 vLLM evictor, and 60fps physics workbench."
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.11"
 authors = [
   {name = "RadixPulse Contributors"},
 ]
-keywords = ["llm", "kv-cache", "radix-attention", "agentic-ai", "memory-hierarchy", "simulator"]
+keywords = ["sglang", "llm", "kv-cache", "radix-attention", "agentic-trace", "hisim", "slru", "tlru", "memory-hierarchy", "simulator"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Science/Research",

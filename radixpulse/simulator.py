@@ -333,6 +333,9 @@ class SimulationResult:
     l3_clean_relink_bytes: int = 0
     non_pinned_l1_hit_rate: float = 0.0
     non_pinned_prompt_blocks: int = 0
+    background_step_count: int = 0
+    background_ttft_mean_ms: float = 0.0
+    background_ttft_p95_ms: float = 0.0
     live_evictions: int = 0
     demand_stall_attributed_to_prefetch_ms: float = 0.0
     shed_reuse_recompute_bytes: int = 0
@@ -427,6 +430,9 @@ class SimulationResult:
             "invariants_verified": self.invariants_verified,
             "non_pinned_l1_hit_rate": round(self.non_pinned_l1_hit_rate, 6),
             "non_pinned_prompt_blocks": self.non_pinned_prompt_blocks,
+            "background_step_count": self.background_step_count,
+            "background_ttft_mean_ms": round(self.background_ttft_mean_ms, 6),
+            "background_ttft_p95_ms": round(self.background_ttft_p95_ms, 6),
             "live_evictions": self.live_evictions,
             "demand_stall_attributed_to_prefetch_ms": round(self.demand_stall_attributed_to_prefetch_ms, 6),
             "shed_reuse_recompute_bytes": self.shed_reuse_recompute_bytes,
@@ -1070,11 +1076,9 @@ class KVCacheSimulator:
         for rec in seq_records:
             rec.ref_count += 1
 
-        # Track non-tool session L1 hit rate & shed-reuse recomputation side-effect metrics
+        # Online policy stays strictly causal: only knows sessions that already emitted TOOL_CALL_EMIT.
+        # Offline background bystander metrics are stratified strictly post-run by true session class!
         is_tool_sess = event.session_id in self._tool_sessions
-        if not is_tool_sess:
-            self._non_pinned_l1_hit_blocks += len(l1_hit_keys)
-            self._non_pinned_prompt_blocks += len(prompt_keys)
         for rk in recompute_keys:
             if rk in self._shed_keys:
                 self.shed_reuse_recompute_bytes += bpb
@@ -1510,6 +1514,22 @@ class KVCacheSimulator:
             else 0.0
         )
 
+        # RP-P1-02 FIX: Strictly stratify offline background/bystander metrics by true session class
+        # AFTER simulation finishes (zero future info leaks into online causal policy!).
+        # Excludes all agentic lifecycle sessions (including Turn-0 of SWE/ToT/Fanout sessions).
+        agentic_lifecycle_sessions = {
+            evt.session_id
+            for evt in validated
+            if evt.event_type in ("TOOL_CALL_EMIT", "SUBAGENT_FANOUT", "BRANCH_PRUNED")
+            or evt.parent_session_id is not None
+        }
+        bg_steps = [s for s in steps if s.session_id not in agentic_lifecycle_sessions]
+        bg_l1_hit_blocks = sum(s.l1_hit_blocks for s in bg_steps)
+        bg_prompt_blocks = sum(s.prompt_blocks for s in bg_steps)
+        bg_ttfts = [s.ttft_ms for s in bg_steps]
+        self._non_pinned_l1_hit_blocks = bg_l1_hit_blocks
+        self._non_pinned_prompt_blocks = bg_prompt_blocks
+
         return SimulationResult(
             regime=regime,
             policy=self.policy.name,
@@ -1551,12 +1571,11 @@ class KVCacheSimulator:
             peak_l3_used_bytes=self.peak_l3_used_bytes,
             peak_l1_pinned_bytes=self.peak_l1_pinned_bytes,
             invariants_verified=True,
-            non_pinned_l1_hit_rate=(
-                self._non_pinned_l1_hit_blocks / self._non_pinned_prompt_blocks
-                if self._non_pinned_prompt_blocks > 0
-                else 0.0
-            ),
-            non_pinned_prompt_blocks=self._non_pinned_prompt_blocks,
+            non_pinned_l1_hit_rate=(bg_l1_hit_blocks / bg_prompt_blocks) if bg_prompt_blocks > 0 else 0.0,
+            non_pinned_prompt_blocks=bg_prompt_blocks,
+            background_step_count=len(bg_steps),
+            background_ttft_mean_ms=(sum(bg_ttfts) / len(bg_ttfts)) if bg_ttfts else 0.0,
+            background_ttft_p95_ms=percentile(bg_ttfts, 95.0),
             live_evictions=self.live_evictions,
             demand_stall_attributed_to_prefetch_ms=self.demand_stall_attributed_to_prefetch_ms,
             shed_reuse_recompute_bytes=self.shed_reuse_recompute_bytes,

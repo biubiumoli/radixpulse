@@ -2562,6 +2562,287 @@ def test_v4_local_3stage_victim_replay_proves_stock_evicts_agents_while_phasegua
     assert pg["resume_block_hits"] == 1200
 
 
+# ---------------------------------------------------------------------------
+# 14. v4.2 Scientific Integrity Fixes & SGLang Topic 3.2 Alignment Tests
+# ---------------------------------------------------------------------------
+
+
+def test_v42_full_2hop_l3_breakeven_math_exact_a100_7b_and_infinity_guard() -> None:
+    """RP-P0-02: Exact full 2-hop crossover yields 2.188 GB/s on A100 7B; 1.50 GB/s is inverted; overhead>=recomp -> inf."""
+    cfg_a100_7b = HardwareConfig(
+        block_size_tokens=16,
+        kv_bytes_per_token=57_344,
+        l1_hbm_capacity_bytes=2048 * 16 * 57_344,
+        l2_dram_capacity_bytes=4096 * 16 * 57_344,
+        l3_ssd_capacity_bytes=65536 * 16 * 57_344,
+        l2_pcie_bw_bytes_per_s=12.338936e9,
+        l3_nvme_bw_bytes_per_s=1.50e9,
+        l2_access_overhead_ms=0.01747,
+        l3_access_overhead_ms=0.3276,
+        prefill_tokens_per_s=19_076.2,
+    )
+    b_star = cfg_a100_7b.l3_breakeven_bw_gb_s(include_overhead=True)
+    assert abs(b_star - 2.188) < 0.002, f"Expected exact 2-hop B* ≈ 2.188 GB/s, got {b_star:.6f}"
+    # At B*, 2-hop L3 fetch equals recompute to machine precision
+    cfg_at_star = replace(cfg_a100_7b, l3_nvme_bw_bytes_per_s=b_star * 1e9)
+    assert abs(cfg_at_star.block_l3_fetch_ms(1) - cfg_at_star.block_recompute_ms(1)) < 1e-9
+    # At 1.50 GB/s (< 2.188 GB/s), 2-hop fetch (~1.031 ms) strictly exceeds recompute (~0.839 ms) -> INVERTED!
+    assert cfg_a100_7b.block_l3_fetch_ms(1) > cfg_a100_7b.block_recompute_ms(1)
+    assert abs(cfg_a100_7b.block_l3_fetch_ms(1) - 1.031) < 0.005
+
+    # When fixed overhead + L2 hop >= recompute, break-even bandwidth is math.inf
+    cfg_impossible = replace(cfg_a100_7b, l3_access_overhead_ms=0.90)
+    assert math.isinf(cfg_impossible.l3_breakeven_bw_gb_s(include_overhead=True))
+
+
+def test_v42_background_population_metric_excludes_pre_tool_agent_turn0() -> None:
+    """RP-P1-02: Offline background metrics strictly exclude Turn-0 of tool sessions (no population contamination)."""
+    cfg = HardwareConfig(l1_hbm_capacity_bytes=32 * BPB, l2_dram_capacity_bytes=64 * BPB, l3_ssd_capacity_bytes=64 * BPB)
+    shared_sys = ["sys0", "sys1", "sys2", "sys3"]
+    evts = [
+        # Two SWE agent sessions sharing shared_sys on Turn 0 (before TOOL_CALL_EMIT!)
+        _llm_event("s0_t0", 0.0, "swe_0", shared_sys + ["s0_u0"]),
+        TraceEvent(
+            event_id="s0_te", timestamp_ms=50.0, event_type="TOOL_CALL_EMIT",
+            regime="unit_test", session_id="swe_0", block_ids=shared_sys + ["s0_u0"], expected_tool_wait_ms=500.0,
+        ),
+        _llm_event("s1_t0", 60.0, "swe_1", shared_sys + ["s1_u0"]),
+        TraceEvent(
+            event_id="s1_te", timestamp_ms=100.0, event_type="TOOL_CALL_EMIT",
+            regime="unit_test", session_id="swe_1", block_ids=shared_sys + ["s1_u0"], expected_tool_wait_ms=500.0,
+        ),
+        # Two pure background scan sessions with unique prompts (0% true background sharing)
+        _llm_event("bg_0", 120.0, "scan_0", ["u0_a", "u0_b"]),
+        _llm_event("bg_1", 150.0, "scan_1", ["u1_a", "u1_b"]),
+        # Agent resumes
+        _llm_event("s0_t1", 600.0, "swe_0", shared_sys + ["s0_u0", "s0_obs"]),
+    ]
+    res = simulate_trace(evts, policy="PhaseGuard-KV", config=cfg, verify_invariants=True)
+    # Only scan_0 & scan_1 (2 steps, 4 blocks) belong to true background population; swe_1 Turn-0 hits MUST NOT leak!
+    assert res.background_step_count == 2
+    assert res.non_pinned_prompt_blocks == 4
+    assert res.non_pinned_l1_hit_rate == 0.0
+    assert res.background_ttft_mean_ms > 0.0
+    assert res.background_ttft_p95_ms >= res.background_ttft_mean_ms - 1e-6
+
+
+@pytest.mark.parametrize("pol", ["lru", "slru", "tlru", "priority"])
+def test_v42_sglang_t32_four_policies_invariants_and_zero_sharing_sanity(pol: str) -> None:
+    """All 4 mandatory SGLang T3.2 CPU eviction policies preserve invariants and 0% zero-sharing bias."""
+    zero_evts = generate_regime_trace(PATHOLOGICAL_REGIME, seed=2027)
+    res_zero = simulate_trace(zero_evts, policy=pol, verify_invariants=True)
+    assert res_zero.invariants_verified is True
+    assert res_zero.l1_hit_rate == 0.0
+    assert res_zero.total_prefix_hit_rate == 0.0
+
+    mix_evts = generate_regime_trace("mixed_production_diurnal", seed=2027)
+    res_mix = simulate_trace(mix_evts, policy=pol, verify_invariants=True, deep_invariants=False)
+    assert res_mix.invariants_verified is True
+    assert res_mix.l1_hit_rate > 0.25
+
+
+def test_v42_slru_tlru_priority_eviction_semantics() -> None:
+    """Verify distinct algorithmic eviction semantics of SLRU (probationary vs protected), TLRU (TTL), and Priority."""
+    cfg = HardwareConfig(l1_hbm_capacity_bytes=4 * BPB, l2_dram_capacity_bytes=0, l3_ssd_capacity_bytes=0)
+
+    # 1. SLRU: a block hit twice promotes to protected; a single-touch newer block in probationary evicts first!
+    evts_slru = [
+        _llm_event("e1", 0.0, "s1", ["a0", "a1"]),
+        _llm_event("e2", 10.0, "s1", ["a0", "a1"]),  # hits a0, a1 -> promoted to Protected!
+        _llm_event("e3", 20.0, "s2", ["b0", "b1"]),  # fills remaining 2 blocks in Probationary
+        _llm_event("e4", 30.0, "s3", ["c0", "c1"]),  # MUST evict b0, b1 (Probationary), preserving a0, a1!
+        _llm_event("e5", 40.0, "s1", ["a0", "a1"]),  # a0, a1 MUST still hit in L1!
+    ]
+    res_slru = simulate_trace(evts_slru, policy="slru", config=cfg, verify_invariants=True)
+    assert res_slru.steps[-1].l1_hit_blocks == 2, f"SLRU failed to retain protected blocks: {res_slru.steps[-1]}"
+
+    # 2. TLRU: an expired block (short ttl_ms) evicts ahead of an older non-expired block!
+    evts_tlru = [
+        TraceEvent(
+            event_id="t1", timestamp_ms=0.0, event_type="LLM_STEP", regime="unit_test",
+            session_id="long_s", prompt_tokens=32, block_ids=["L0", "L1"], ttl_ms=60_000.0,
+        ),
+        TraceEvent(
+            event_id="t2", timestamp_ms=10.0, event_type="LLM_STEP", regime="unit_test",
+            session_id="short_s", prompt_tokens=32, block_ids=["S0", "S1"], ttl_ms=50.0,
+        ),
+        # At t=200ms, S0/S1 are expired (10 + 50 = 60 < 200) while L0/L1 are fresh (60_000 > 200)
+        _llm_event("t3", 200.0, "new_s", ["N0", "N1"]),
+        _llm_event("t4", 210.0, "long_s", ["L0", "L1"]),  # L0/L1 MUST still hit in L1!
+    ]
+    res_tlru = simulate_trace(evts_tlru, policy="tlru", config=cfg, verify_invariants=True)
+    assert res_tlru.steps[-1].l1_hit_blocks == 2, f"TLRU failed to evict expired leaf first: {res_tlru.steps[-1]}"
+
+    # 3. Priority: lower-priority newer block evicts ahead of higher-priority older block!
+    evts_prio = [
+        TraceEvent(
+            event_id="p1", timestamp_ms=0.0, event_type="LLM_STEP", regime="unit_test",
+            session_id="hi_s", prompt_tokens=32, block_ids=["H0", "H1"], priority=10,
+        ),
+        TraceEvent(
+            event_id="p2", timestamp_ms=10.0, event_type="LLM_STEP", regime="unit_test",
+            session_id="lo_s", prompt_tokens=32, block_ids=["L0", "L1"], priority=1,
+        ),
+        _llm_event("p3", 20.0, "mid_s", ["M0", "M1"]),
+        _llm_event("p4", 30.0, "hi_s", ["H0", "H1"]),  # H0/H1 MUST still hit in L1!
+    ]
+    res_prio = simulate_trace(evts_prio, policy="priority", config=cfg, verify_invariants=True)
+    assert res_prio.steps[-1].l1_hit_blocks == 2, f"Priority failed to retain high-priority blocks: {res_prio.steps[-1]}"
+
+
+def test_v42_sglang_agentic_trace_bidirectional_and_agentx_weka_completion(tmp_path: Path) -> None:
+    """Verify bidirectional SGLang agentic-trace JSONL and AgentX Weka missing-field synthesis."""
+    from radixpulse import (
+        detect_and_load_trace,
+        export_sglang_agentic_trace_jsonl,
+        load_sglang_agentic_trace_jsonl_with_metadata,
+        sglang_sessions_to_trace_events,
+    )
+
+    # 1. Bidirectional export -> import on multi_turn_tool_loop
+    mt_evts = generate_regime_trace("multi_turn_tool_loop", seed=2027)
+    out_jsonl = tmp_path / "sglang_mt.jsonl"
+    export_sglang_agentic_trace_jsonl(mt_evts, out_jsonl, page_size=16)
+    sessions, meta = load_sglang_agentic_trace_jsonl_with_metadata(out_jsonl, page_size=16)
+    assert meta.num_sessions > 20
+    assert meta.num_turns == sum(1 for e in mt_evts if e.event_type == "LLM_STEP")
+    assert meta.synthesized_arrival_sessions == 0
+    assert meta.synthesized_session_ids == 0
+
+    # Auto-detection loads SGLang agentic-trace cleanly into TraceEvents
+    auto_evts = detect_and_load_trace(out_jsonl, fmt="auto")
+    assert len(auto_evts) >= meta.num_turns
+
+    # 2. Raw AgentX Weka conversation record missing session_id, arrival_ts, and tool_wait_ms
+    weka_path = tmp_path / "agentx_weka_raw.jsonl"
+    weka_rows = [
+        {
+            "conversations": [
+                {"role": "system", "content": "You are a coding agent with bash and pytest tools."},
+                {"role": "user", "content": "Inspect radix_cache.py and find the eviction bug."},
+                {"role": "assistant", "content": "Running grep on radix_cache.py to locate evict()."},
+                {"role": "tool", "content": "Found evict() at line 214 with leaf priority heap."},
+                {"role": "assistant", "content": "Patch applied and all 4 tests pass."},
+            ]
+        },
+        {
+            "messages": [
+                {"role": "system", "content": "You are a coding agent with bash and pytest tools."},
+                {"role": "user", "content": "Run benchmark across lru slru tlru priority."},
+                {"role": "assistant", "content": "Completed matrix evaluation with 0.4 pp error."},
+            ]
+        },
+    ]
+    weka_path.write_text("\n".join(json.dumps(r) for r in weka_rows) + "\n", encoding="utf-8")
+    w_sessions, w_meta = load_sglang_agentic_trace_jsonl_with_metadata(weka_path, fill_missing_timing=True, seed=2027)
+    assert w_meta.num_sessions == 2
+    assert w_meta.num_turns == 3
+    assert w_meta.synthesized_session_ids == 2
+    assert w_meta.synthesized_arrival_sessions == 2
+    assert w_meta.synthesized_tool_intervals == 1
+    assert w_sessions[0].turns[0].tool_wait_ms > 0.0
+    # Shared system prompt yields identical leading page block across both AgentX Weka sessions!
+    assert w_sessions[0].turns[0].block_ids[0] == w_sessions[1].turns[0].block_ids[0]
+    w_evts = sglang_sessions_to_trace_events(w_sessions)
+    assert len(w_evts) >= 3
+
+
+def test_v42_closed_loop_replayer_causality_recorded_history_and_reconcile_bar() -> None:
+    """Verify strict closed-loop dispatch ordering, recorded assistant history parity, and T3.2 grading bar."""
+    from radixpulse import (
+        AgenticSessionTrace,
+        AgenticTurn,
+        ClosedLoopReplayer,
+        OfflineSimulatorBackend,
+        ReplayTurnRequest,
+        ReplayTurnResponse,
+        evaluate_sglang_t32_matrix,
+        reconcile_hit_rates,
+    )
+
+    sess = AgenticSessionTrace(
+        session_id="cl_s0",
+        arrival_ts_ms=100.0,
+        system_prompt="System prefix shared across turns.",
+        turns=(
+            AgenticTurn(
+                turn_id=0,
+                prompt_tokens=64,
+                output_tokens=32,
+                tool_wait_ms=500.0,
+                user_message="Turn 0 question",
+                recorded_assistant_reply="RECORDED_ASST_REPLY_0",
+                block_ids=("p0", "p1", "p2", "p3"),
+                output_block_ids=("o0", "o1"),
+            ),
+            AgenticTurn(
+                turn_id=1,
+                prompt_tokens=112,
+                output_tokens=16,
+                tool_wait_ms=0.0,
+                user_message="Turn 1 tool output",
+                recorded_assistant_reply="RECORDED_ASST_REPLY_1",
+                block_ids=("p0", "p1", "p2", "p3", "o0", "o1", "obs0"),
+                output_block_ids=("o2",),
+            ),
+        ),
+    )
+
+    # 1. Mock slow server returning divergent live text -> verify closed-loop wait & recorded history injection!
+    seen_requests: list[ReplayTurnRequest] = []
+
+    def _mock_slow_server(req: ReplayTurnRequest) -> ReplayTurnResponse:
+        seen_requests.append(req)
+        return ReplayTurnResponse(
+            session_id=req.session_id,
+            turn_id=req.turn_id,
+            dispatch_ts_ms=req.dispatch_ts_ms,
+            finish_ts_ms=req.dispatch_ts_ms + 350.0,  # slow 350 ms server turn
+            ttft_ms=80.0,
+            e2e_latency_ms=350.0,
+            prompt_tokens=req.prompt_tokens,
+            cached_tokens=0 if req.turn_id == 0 else 96,
+            output_tokens=req.output_tokens,
+            assistant_text="DIVERGENT_LIVE_MODEL_OUTPUT",
+        )
+
+    replayer_rec = ClosedLoopReplayer(_mock_slow_server, use_recorded_assistant_history=True)
+    res_rec = replayer_rec.replay([sess])
+    assert len(seen_requests) == 2
+    # Turn 1 MUST NOT fire until Turn 0 finishes (100 + 350 = 450) + tool_wait_ms (500) = 950.0 ms!
+    assert abs(seen_requests[1].dispatch_ts_ms - 950.0) < 1e-6
+    # Turn 1 history MUST contain RECORDED_ASST_REPLY_0 (NOT DIVERGENT_LIVE_MODEL_OUTPUT)!
+    asst_msgs = [m["content"] for m in seen_requests[1].messages if m["role"] == "assistant"]
+    assert asst_msgs == ["RECORDED_ASST_REPLY_0"]
+    assert abs(res_rec.cache_hit_rate - (96 / (64 + 112))) < 1e-9
+
+    # 2. Pure-CPU OfflineSimulatorBackend across all 4 T3.2 policies x capacities
+    matrix = evaluate_sglang_t32_matrix([sess], capacities_gib=(4.0,), policies=("lru", "slru", "tlru", "priority"))
+    assert len(matrix) == 4
+    for row in matrix:
+        assert abs(row["sglang_cache_hit_rate"] - (96 / 176)) < 1e-4
+
+    # 3. Official SGLang Topic 3.2 hit-rate reconciliation bar
+    r_exc = reconcile_hit_rates([
+        {"policy": "lru", "capacity_label": "4G", "sim_hit_rate": 0.500, "server_hit_rate": 0.506},
+        {"policy": "slru", "capacity_label": "4G", "sim_hit_rate": 0.520, "server_hit_rate": 0.512},
+    ])
+    assert r_exc["grade"] == "EXCELLENT" and r_exc["passes_official_bar"] is True
+
+    r_pass = reconcile_hit_rates([
+        {"policy": "lru", "capacity_label": "4G", "sim_hit_rate": 0.500, "server_hit_rate": 0.518},
+        {"policy": "tlru", "capacity_label": "4G", "sim_hit_rate": 0.520, "server_hit_rate": 0.505},
+    ])
+    assert r_pass["grade"] == "PASS" and r_pass["passes_official_bar"] is True
+
+    r_fail_max = reconcile_hit_rates([
+        {"policy": "lru", "capacity_label": "4G", "sim_hit_rate": 0.500, "server_hit_rate": 0.500},
+        {"policy": "priority", "capacity_label": "4G", "sim_hit_rate": 0.500, "server_hit_rate": 0.560},
+    ])
+    assert r_fail_max["grade"] == "FAIL" and r_fail_max["passes_official_bar"] is False
+
+
+
 
 
 
