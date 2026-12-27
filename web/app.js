@@ -2694,9 +2694,33 @@
             ? `动态软锁与预取避开慢盘排队（L3 ${fmtNum(primL3, 2)} vs ${fmtNum(baseL3, 2)} GiB），右舱 P95 稳在 ${fmtNum(primP95, 1)} ms（-${fmtNum(deltaPct, 1)}%）`
             : `Pinning + prefetch avoid NVMe queuing (L3 ${fmtNum(primL3, 2)} vs ${fmtNum(baseL3, 2)} GiB); right P95 ${fmtNum(primP95, 1)} ms (-${fmtNum(deltaPct, 1)}%).`;
         } else {
+          const signedP95Pct = baseP95 !== null && primP95 !== null && baseP95 > 0
+            ? ((primP95 - baseP95) / baseP95) * 100
+            : 0;
+          const p95ClauseZh = Math.abs(signedP95Pct) < 0.05
+            ? `双舱 P95 持平（${fmtNum(primP95, 1)} ms）`
+            : signedP95Pct < 0
+              ? `右舱 P95 ${fmtNum(primP95, 1)} ms（较左舱 ${fmtNum(baseP95, 1)} ms 压降 ${fmtNum(Math.abs(signedP95Pct), 1)}%）`
+              : `右舱 P95 ${fmtNum(primP95, 1)} ms（较左舱 ${fmtNum(baseP95, 1)} ms 增加 +${fmtNum(signedP95Pct, 1)}%）`;
+          const p95ClauseEn = Math.abs(signedP95Pct) < 0.05
+            ? `Both cabins hold flat P95 (${fmtNum(primP95, 1)} ms)`
+            : signedP95Pct < 0
+              ? `Right P95 is ${fmtNum(primP95, 1)} ms vs ${fmtNum(baseP95, 1)} ms (-${fmtNum(Math.abs(signedP95Pct), 1)}%)`
+              : `Right P95 is ${fmtNum(primP95, 1)} ms vs ${fmtNum(baseP95, 1)} ms (+${fmtNum(signedP95Pct, 1)}%)`;
+          const l3Delta = primL3 - baseL3;
+          const l3ClauseZh = Math.abs(l3Delta) < 0.005
+            ? `慢盘读出持平（${fmtNum(primL3, 2)} GiB）`
+            : l3Delta < 0
+              ? `慢盘读出从 ${fmtNum(baseL3, 2)} GiB 压降至 ${fmtNum(primL3, 2)} GiB`
+              : `慢盘读出从 ${fmtNum(baseL3, 2)} GiB 增加至 ${fmtNum(primL3, 2)} GiB`;
+          const l3ClauseEn = Math.abs(l3Delta) < 0.005
+            ? `L3 reads hold flat at ${fmtNum(primL3, 2)} GiB`
+            : l3Delta < 0
+              ? `L3 reads drop from ${fmtNum(baseL3, 2)} to ${fmtNum(primL3, 2)} GiB`
+              : `L3 reads rise from ${fmtNum(baseL3, 2)} to ${fmtNum(primL3, 2)} GiB`;
           bodyText = state.lang === "zh"
-            ? `冷尾部决定共同 P95（${fmtNum(primP95, 1)} ms），右舱仍将慢盘读出从 ${fmtNum(baseL3, 2)} GiB 压降至 ${fmtNum(primL3, 2)} GiB`
-            : `Cold tail sets shared P95 (${fmtNum(primP95, 1)} ms); right still trims L3 reads from ${fmtNum(baseL3, 2)} to ${fmtNum(primL3, 2)} GiB.`;
+            ? `${p95ClauseZh}，${l3ClauseZh}`
+            : `${p95ClauseEn}; ${l3ClauseEn}.`;
         }
       } else {
         bar.classList.add("phase-warmup");
