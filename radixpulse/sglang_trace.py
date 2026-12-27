@@ -1441,7 +1441,8 @@ class OpenAICompatibleSGLangBackend:
                         if isinstance(delta, Mapping):
                             content_piece = delta.get("content") or ""
                             reasoning_piece = delta.get("reasoning_content") or ""
-                            if (content_piece or reasoning_piece) and first_token_t is None:
+                            tool_calls_piece = delta.get("tool_calls") or None
+                            if (content_piece or reasoning_piece or tool_calls_piece) and first_token_t is None:
                                 first_token_t = time.perf_counter()
                             if content_piece:
                                 text_chunks.append(str(content_piece))
@@ -1709,9 +1710,11 @@ def reconcile_hit_rates(
     abs_errs_dec: list[Decimal] = []
     seen_cells: set[tuple[str, str]] = set()
     duplicate_cells: list[tuple[str, str]] = []
-    all_capacities: set[str] = set()
+    official_capacities: set[str] = set()
     official_cells: set[tuple[str, str]] = set()
     official_policies_seen: set[str] = set()
+    official_abs_errs_dec: list[Decimal] = []
+    optional_policies_seen: set[str] = set()
 
     for p in pairs:
         pol_raw = str(p["policy"]).strip()
@@ -1731,30 +1734,42 @@ def reconcile_hit_rates(
         else:
             seen_cells.add(cell)
 
-        all_capacities.add(cap_label)
-        if pol_norm in OFFICIAL_T32_POLICIES:
-            official_policies_seen.add(pol_norm)
-            official_cells.add(cell)
-
         sim_dec = Decimal(str(sim_hr))
         srv_dec = Decimal(str(srv_hr))
         err_pp_dec = abs(sim_dec - srv_dec) * Decimal("100")
         abs_errs_dec.append(err_pp_dec)
+
+        is_official = pol_norm in OFFICIAL_T32_POLICIES
+        if is_official:
+            official_policies_seen.add(pol_norm)
+            official_cells.add(cell)
+            official_capacities.add(cap_label)
+            official_abs_errs_dec.append(err_pp_dec)
+        else:
+            optional_policies_seen.add(pol_raw)
+
         rows.append(
             {
                 "policy": pol_raw,
                 "capacity_label": cap_label,
+                "is_official_policy": is_official,
                 "sim_hit_rate": round(sim_hr, 6),
                 "server_hit_rate": round(srv_hr, 6),
                 "abs_error_pp": round(float(err_pp_dec), 4),
             }
         )
 
-    mae_pp_dec = sum(abs_errs_dec, Decimal("0")) / Decimal(len(abs_errs_dec))
-    max_pp_dec = max(abs_errs_dec)
+    all_mae_pp_dec = sum(abs_errs_dec, Decimal("0")) / Decimal(len(abs_errs_dec))
+    all_max_pp_dec = max(abs_errs_dec)
+    if official_abs_errs_dec:
+        mae_pp_dec = sum(official_abs_errs_dec, Decimal("0")) / Decimal(len(official_abs_errs_dec))
+        max_pp_dec = max(official_abs_errs_dec)
+    else:
+        mae_pp_dec = all_mae_pp_dec
+        max_pp_dec = all_max_pp_dec
 
     missing_policies = sorted(OFFICIAL_T32_POLICIES - official_policies_seen)
-    sorted_caps = sorted(all_capacities)
+    sorted_caps = sorted(official_capacities)
     missing_cells = [
         (pol, cap)
         for cap in sorted_caps
@@ -1779,13 +1794,17 @@ def reconcile_hit_rates(
 
     return {
         "num_combinations": len(rows),
+        "num_official_combinations": len(official_abs_errs_dec),
         "distinct_capacities": sorted_caps,
         "matrix_complete": matrix_complete,
         "missing_policies": missing_policies,
         "missing_cells": [list(c) for c in missing_cells],
         "duplicate_cells": [list(c) for c in duplicate_cells],
+        "optional_policies_excluded_from_grade": sorted(optional_policies_seen),
         "mean_abs_error_pp": round(float(mae_pp_dec), 4),
         "max_abs_error_pp": round(float(max_pp_dec), 4),
+        "all_policies_mean_abs_error_pp": round(float(all_mae_pp_dec), 4),
+        "all_policies_max_abs_error_pp": round(float(all_max_pp_dec), 4),
         "grade": grade,
         "passes_official_bar": matrix_complete and grade in ("PASS", "EXCELLENT"),
         "rows": rows,

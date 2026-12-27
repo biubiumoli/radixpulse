@@ -2995,16 +2995,22 @@ def test_r2_05_live_http_sse_streaming_ttft_fail_closed_usage_and_pacing() -> No
             self.end_headers()
 
             time.sleep(0.025)
-            c1 = {"choices": [{"delta": {"content": "Hello "}}]}
+            if self.path.startswith("/toolcall"):
+                c1 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "search"}}]}}]}
+            else:
+                c1 = {"choices": [{"delta": {"content": "Hello "}}]}
             self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode("utf-8"))
             self.wfile.flush()
 
             time.sleep(0.055)
-            c2 = {"choices": [{"delta": {"content": "SGLang"}}]}
+            if self.path.startswith("/toolcall"):
+                c2 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}}]}
+            else:
+                c2 = {"choices": [{"delta": {"content": "SGLang"}}]}
             self.wfile.write(f"data: {json.dumps(c2)}\n\n".encode("utf-8"))
             self.wfile.flush()
 
-            if self.path.startswith("/good"):
+            if self.path.startswith("/good") or self.path.startswith("/toolcall"):
                 cu = {"choices": [], "usage": {"prompt_tokens": 64, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 48}}}
             else:
                 cu = {"choices": [], "usage": {"prompt_tokens": 64, "completion_tokens": 2}}
@@ -3038,6 +3044,14 @@ def test_r2_05_live_http_sse_streaming_ttft_fail_closed_usage_and_pacing() -> No
         assert resp.ttft_ms >= 15.0
         assert resp.e2e_latency_ms >= resp.ttft_ms + 35.0, (
             f"Expected streaming TTFT ({resp.ttft_ms:.1f}ms) strictly less than E2E ({resp.e2e_latency_ms:.1f}ms)"
+        )
+
+        # Tool-call-only SSE stream must also stamp first_token_t on first tool_calls delta
+        tc_be = OpenAICompatibleSGLangBackend(f"http://127.0.0.1:{port}/toolcall", "mock-model", stream=True)
+        tc_resp = tc_be(req)
+        assert tc_resp.ttft_ms >= 15.0
+        assert tc_resp.e2e_latency_ms >= tc_resp.ttft_ms + 35.0, (
+            f"Expected tool-call-only streaming TTFT ({tc_resp.ttft_ms:.1f}ms) strictly less than E2E ({tc_resp.e2e_latency_ms:.1f}ms)"
         )
 
         # Fail-closed when cached_tokens is omitted!
@@ -3130,6 +3144,22 @@ def test_r2_06_reconcile_hit_rates_exact_decimal_boundaries_and_matrix_completen
     r_dup = reconcile_hit_rates(dup)
     assert r_dup["grade"] == "INCOMPLETE_MATRIX" and r_dup["passes_official_bar"] is False
     assert r_dup["duplicate_cells"] == [["lru", "4G"]]
+
+    # Optional policies (e.g. PhaseGuard-KV) MUST NOT dilute official 4-policy MAE/max!
+    # 8 mandatory cells at 2.4 pp FAIL; adding 2 zero-error optional rows MUST STILL FAIL at 2.4 pp!
+    diluted = _grid(0.50, 0.524) + [
+        {"policy": "PhaseGuard-KV", "capacity_label": "4G", "sim_hit_rate": 0.50, "server_hit_rate": 0.50},
+        {"policy": "PhaseGuard-KV", "capacity_label": "8G", "sim_hit_rate": 0.50, "server_hit_rate": 0.50},
+    ]
+    r_dil = reconcile_hit_rates(diluted)
+    assert r_dil["matrix_complete"] is True
+    assert r_dil["grade"] == "FAIL"
+    assert r_dil["passes_official_bar"] is False
+    assert r_dil["mean_abs_error_pp"] == 2.4
+    assert r_dil["max_abs_error_pp"] == 2.4
+    assert r_dil["all_policies_mean_abs_error_pp"] == 1.92
+    assert r_dil["num_official_combinations"] == 8
+    assert r_dil["optional_policies_excluded_from_grade"] == ["PhaseGuard-KV"]
 
 
 def test_r2_07_and_p1_02_pristine_background_step_count_invariant_and_honest_invariants() -> None:
