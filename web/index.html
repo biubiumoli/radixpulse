@@ -565,7 +565,7 @@
         <div class="band-head band-head-split">
           <div class="band-title-row">
             <span class="band-idx">04</span>
-            <h2 id="ledger-heading" data-i18n="band4_title">完整基准与代价账本（按需切换核验 · 199 次仿真调用 / 174 条汇总记录）</h2>
+            <h2 id="ledger-heading" data-i18n="band4_title">完整基准与代价账本（按需切换核验 · 214 次仿真调用 / 189 条汇总记录）</h2>
           </div>
           <div class="seg-strip" id="ledger-subtabs" role="tablist" aria-label="Ledger evidence category">
             <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-ledger-sub="ablation" data-i18n="sub_ablation">30 组核心消融</button>
@@ -658,7 +658,7 @@
             <div class="robustness-top">
               <span class="mc-tag mc-tag-gpu">SGLANG TOPIC 3.2 · PURE-CPU CLOSED-LOOP MATRIX (lru / slru / tlru / priority)</span>
               <h3 class="rail-title" data-i18n="t32_mat_title">SGLang 课题 3.2 纯 CPU 闭环四策略 × 多容量命中率矩阵（<code>ClosedLoopReplayer</code>）</h3>
-              <p class="rail-sub" data-i18n="t32_mat_desc">基于 <code>sglang_agentic_trace_sample.jsonl</code> 与记录态 assistant 历史回放（<code>use_recorded_assistant_history=True</code>），纯 CPU 输出对齐 <code>sglang:cache_hit_rate</code> 的 <code>lru / slru / tlru / priority</code> 与 <code>PhaseGuard-KV</code> 命中率基准。</p>
+              <p class="rail-sub" data-i18n="t32_mat_desc">基于原生 SGLang <code>sglang_agentic_trace_native.json</code> 与记录态 assistant 历史闭环回放（<code>use_recorded_assistant_history=True</code>，15/15 步守恒校验），纯 CPU 输出对齐 <code>sglang:cache_hit_rate</code> 的 <code>lru / slru / tlru / priority</code> 与 <code>PhaseGuard-KV</code> 命中率基准（Phase 2 将联调实机 SGLang server 分词器）。</p>
             </div>
             <div class="table-scroll">
               <table class="data-table data-table-compact" id="t32-matrix-table">

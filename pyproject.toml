@@ -40,5 +40,5 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
 markers = [
-  "slow: marks full end-to-end 199-invocation CLI benchmark test (~6 min alone, ~11 min full suite)",
+  "slow: marks full end-to-end 214-invocation CLI benchmark test (~6 min alone, ~11 min full suite)",
 ]

@@ -459,6 +459,12 @@ def detect_and_load_trace(
     if chosen == "auto":
         if in_path.suffix.lower() == ".csv":
             chosen = "burstgpt"
+        elif in_path.suffix.lower() == ".json":
+            sample = json.loads(in_path.read_text(encoding="utf-8"))
+            if isinstance(sample, dict) and isinstance(sample.get("conversations"), list):
+                chosen = "sglang-agentic"
+            else:
+                raise ValueError(f"Unrecognized .json trace format in {in_path.name}")
         else:
             with in_path.open("r", encoding="utf-8") as fh:
                 first_line = next((ln.strip() for ln in fh if ln.strip()), "")

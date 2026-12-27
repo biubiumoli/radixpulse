@@ -6,7 +6,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 import math
 import random
-from typing import Any, Callable, Sequence
+from typing import AbstractSet, Any, Callable, Sequence
 
 from .policies import TIERS, CachePolicy, create_policy
 from .schema import (
@@ -64,6 +64,21 @@ class BlockRecord:
         self.ready_ms = val
         if val > 0.0:
             self.ready_source = "prefetch"
+
+
+def classify_agentic_lifecycle_sessions(events: Sequence[TraceEvent]) -> frozenset[str]:
+    """Identify ground-truth agentic lifecycle session IDs from a pristine (unperturbed) trace.
+
+    Used strictly for offline post-run metric stratification (never visible to online causal
+    policies) so `background_step_count` stays invariant across ideal, hooks-off, and
+    signal-perturbed ablations.
+    """
+    return frozenset(
+        evt.session_id
+        for evt in events
+        if evt.event_type in ("TOOL_CALL_EMIT", "SUBAGENT_FANOUT", "BRANCH_PRUNED")
+        or evt.parent_session_id is not None
+    )
 
 
 def apply_signal_imperfections(
@@ -1373,13 +1388,33 @@ class KVCacheSimulator:
         deep_invariants: bool = False,
         record_timeline: bool = False,
         signal_noise: SignalNoiseConfig | None = None,
+        hooks_enabled: bool = True,
+        pristine_events: Sequence[TraceEvent] | None = None,
+        ground_truth_agentic_sessions: AbstractSet[str] | None = None,
         step_observer: Callable[[int, TraceEvent, "KVCacheSimulator", StepRecord | None], None] | None = None,
     ) -> SimulationResult:
         """Execute the full causal trace through the 3-tier simulator."""
-        validated = validate_trace_events(events)
-        if signal_noise is not None and not signal_noise.is_ideal:
-            validated, _ = apply_signal_imperfections(validated, signal_noise)
-        regime = validated[0].regime if validated else "empty"
+        raw_validated = validate_trace_events(events)
+
+        # RP-P1-02 FIX: Compute ground-truth session workload classification from pristine trace
+        # metadata BEFORE hooks-off stripping or signal perturbation drops/corrupts lifecycle hooks.
+        # Online policies strictly observe `validated` only (zero future or pristine leakage).
+        if ground_truth_agentic_sessions is not None:
+            agentic_lifecycle_sessions = frozenset(ground_truth_agentic_sessions)
+        elif pristine_events is not None:
+            agentic_lifecycle_sessions = classify_agentic_lifecycle_sessions(
+                validate_trace_events(pristine_events)
+            )
+        else:
+            agentic_lifecycle_sessions = classify_agentic_lifecycle_sessions(raw_validated)
+
+        if not hooks_enabled:
+            validated = [e for e in raw_validated if e.event_type == "LLM_STEP"]
+        elif signal_noise is not None and not signal_noise.is_ideal:
+            validated, _ = apply_signal_imperfections(raw_validated, signal_noise)
+        else:
+            validated = raw_validated
+        regime = validated[0].regime if validated else (raw_validated[0].regime if raw_validated else "empty")
 
         steps: list[StepRecord] = []
         timeline: list[TimelineFrame] = []
@@ -1514,15 +1549,9 @@ class KVCacheSimulator:
             else 0.0
         )
 
-        # RP-P1-02 FIX: Strictly stratify offline background/bystander metrics by true session class
-        # AFTER simulation finishes (zero future info leaks into online causal policy!).
-        # Excludes all agentic lifecycle sessions (including Turn-0 of SWE/ToT/Fanout sessions).
-        agentic_lifecycle_sessions = {
-            evt.session_id
-            for evt in validated
-            if evt.event_type in ("TOOL_CALL_EMIT", "SUBAGENT_FANOUT", "BRANCH_PRUNED")
-            or evt.parent_session_id is not None
-        }
+        # RP-P1-02 FIX: Strictly stratify offline background/bystander metrics using pristine
+        # ground-truth session classes computed BEFORE hook stripping / perturbation.
+        # (Zero future or pristine info leaks into online causal policy execution.)
         bg_steps = [s for s in steps if s.session_id not in agentic_lifecycle_sessions]
         bg_l1_hit_blocks = sum(s.l1_hit_blocks for s in bg_steps)
         bg_prompt_blocks = sum(s.prompt_blocks for s in bg_steps)
@@ -1570,7 +1599,7 @@ class KVCacheSimulator:
             peak_l2_used_bytes=self.peak_l2_used_bytes,
             peak_l3_used_bytes=self.peak_l3_used_bytes,
             peak_l1_pinned_bytes=self.peak_l1_pinned_bytes,
-            invariants_verified=True,
+            invariants_verified=bool(verify_invariants),
             non_pinned_l1_hit_rate=(bg_l1_hit_blocks / bg_prompt_blocks) if bg_prompt_blocks > 0 else 0.0,
             non_pinned_prompt_blocks=bg_prompt_blocks,
             background_step_count=len(bg_steps),
@@ -1594,6 +1623,9 @@ def simulate_trace(
     deep_invariants: bool = False,
     record_timeline: bool = False,
     signal_noise: SignalNoiseConfig | None = None,
+    hooks_enabled: bool = True,
+    pristine_events: Sequence[TraceEvent] | None = None,
+    ground_truth_agentic_sessions: AbstractSet[str] | None = None,
 ) -> SimulationResult:
     """Convenience function to run a single trace simulation."""
     sim = KVCacheSimulator(config=config, policy=policy)
@@ -1603,4 +1635,7 @@ def simulate_trace(
         deep_invariants=deep_invariants,
         record_timeline=record_timeline,
         signal_noise=signal_noise,
+        hooks_enabled=hooks_enabled,
+        pristine_events=pristine_events,
+        ground_truth_agentic_sessions=ground_truth_agentic_sessions,
     )

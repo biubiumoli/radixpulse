@@ -22,8 +22,9 @@ from .schema import (
 )
 from .sglang_trace import (
     evaluate_sglang_t32_matrix,
+    export_sglang_agentic_trace_json,
     export_sglang_agentic_trace_jsonl,
-    load_sglang_agentic_trace_jsonl_with_metadata,
+    load_sglang_agentic_trace_with_metadata,
 )
 from .simulator import (
     KVCacheSimulator,
@@ -367,6 +368,8 @@ def _run_cross_model_generalization(seed: int, *, verify_invariants: bool = Fals
                 "radix_lru_background_ttft_p95_ms": round(r_rl.background_ttft_p95_ms, 3),
                 "phaseguard_prefetch_waste_rate": round(r_pg.prefetch_waste_rate, 6),
                 "phaseguard_demand_stall_from_pf_ms": round(r_pg.demand_stall_attributed_to_prefetch_ms, 3),
+                "invariants_verified": bool(r_rl.invariants_verified and r_s3.invariants_verified and r_pg.invariants_verified),
+                "verified_invocations": sum(1 for r in (r_rl, r_s3, r_pg) if r.invariants_verified),
                 "policy_diagnostics": r_pg.policy_diagnostics,
             }
         )
@@ -377,13 +380,20 @@ def _run_pareto_grid_sensitivity(
     traces: dict[str, list[TraceEvent]],
     cfg: HardwareConfig,
     ablation_lookup: dict[tuple[str, str], dict[str, Any]],
+    *,
+    verify_invariants: bool = False,
 ) -> dict[str, Any]:
     """Offline static parameter grid (pin_ratio x prefetch_ratio x pin_mult) vs zero-tuning PhaseGuard-KV v3."""
     pin_ratios = (0.20, 0.50, 0.75)
     pf_ratios = (0.00, 0.15, 0.35)
     pin_mults = (0.9, 1.5, 2.2)
     target_regimes = ("mixed_production_diurnal", "multi_turn_tool_loop", "fanout_subagent_tree")
-    out: dict[str, Any] = {"grid_axes": {"pin_ratios": list(pin_ratios), "prefetch_ratios": list(pf_ratios), "pin_mults": list(pin_mults)}, "regimes": {}}
+    out: dict[str, Any] = {
+        "grid_axes": {"pin_ratios": list(pin_ratios), "prefetch_ratios": list(pf_ratios), "pin_mults": list(pin_mults)},
+        "verified_runs": 0,
+        "total_runs": 0,
+        "regimes": {},
+    }
 
     for regime in target_regimes:
         evts = traces[regime]
@@ -392,7 +402,10 @@ def _run_pareto_grid_sensitivity(
             for pfr in pf_ratios:
                 for pm in pin_mults:
                     pol = PhaseGuardKVPolicy(static_pin_ratio=pr, static_prefetch_ratio=pfr, static_pin_multiplier=pm)
-                    res = simulate_trace(evts, policy=pol, config=cfg, verify_invariants=False)
+                    res = simulate_trace(evts, policy=pol, config=cfg, verify_invariants=verify_invariants)
+                    out["total_runs"] += 1
+                    if res.invariants_verified:
+                        out["verified_runs"] += 1
                     grid_points.append(
                         {
                             "pin_ratio": pr,
@@ -405,6 +418,7 @@ def _run_pareto_grid_sensitivity(
                             "non_pinned_l1_hit_rate": round(res.non_pinned_l1_hit_rate, 6),
                             "l3_read_gib": round(res.l3_read_gib, 4),
                             "demand_stall_from_pf_ms": round(res.demand_stall_attributed_to_prefetch_ms, 3),
+                            "invariants_verified": res.invariants_verified,
                         }
                     )
         frontier = [pt for pt in grid_points if not _is_pareto_dominated(pt, grid_points)]
@@ -436,14 +450,16 @@ def _run_chunked_prefill_overlap_comparison(
     traces: dict[str, list[TraceEvent]],
     cfg: HardwareConfig,
     ablation_lookup: dict[tuple[str, str], dict[str, Any]],
+    *,
+    verify_invariants: bool = False,
 ) -> list[dict[str, Any]]:
     """Compare serial-barrier TTFT vs chunked prefill compute-transfer overlap across all 5 regimes."""
     ov_cfg = replace(cfg, chunked_prefill_overlap=True)
     rows: list[dict[str, Any]] = []
     for regime in PRODUCTION_REGIMES:
         evts = traces[regime]
-        rl_ov = simulate_trace(evts, policy="RadixLRU", config=ov_cfg)
-        pg_ov = simulate_trace(evts, policy="PhaseGuard-KV", config=ov_cfg)
+        rl_ov = simulate_trace(evts, policy="RadixLRU", config=ov_cfg, verify_invariants=verify_invariants)
+        pg_ov = simulate_trace(evts, policy="PhaseGuard-KV", config=ov_cfg, verify_invariants=verify_invariants)
         rl_ser = ablation_lookup[(regime, "RadixLRU")]
         pg_ser = ablation_lookup[(regime, "PhaseGuard-KV")]
         rows.append(
@@ -455,6 +471,8 @@ def _run_chunked_prefill_overlap_comparison(
                 "phaseguard_overlap_p95_ms": round(pg_ov.ttft_p95_ms, 3),
                 "overlap_p95_reduction_pct": round(-_pct_delta(pg_ov.ttft_p95_ms, rl_ov.ttft_p95_ms), 2),
                 "serial_p95_reduction_pct": round(-_pct_delta(pg_ser["ttft_p95_ms"], rl_ser["ttft_p95_ms"]), 2),
+                "invariants_verified": bool(rl_ov.invariants_verified and pg_ov.invariants_verified),
+                "verified_invocations": sum(1 for r in (rl_ov, pg_ov) if r.invariants_verified),
             }
         )
     return rows
@@ -595,6 +613,7 @@ def run_benchmark_suite(
         mooncake_compat_rows.append(mres.summary_dict())
 
     # 5. Controlled paired hooks-off ablation on exact same mixed_production_diurnal LLM_STEP trace
+    # Preserve pristine ground-truth session classes so background_step_count remains identical (80).
     hooks_off_events = [e for e in traces[SWEEP_REGIME] if e.event_type == "LLM_STEP"]
     paired_hooks_off_rows: list[dict[str, Any]] = []
     for policy_name in ("RadixLRU", "S3FIFO-Prefix", "PhaseGuard-KV"):
@@ -604,6 +623,7 @@ def run_benchmark_suite(
             config=cfg,
             verify_invariants=verify_invariants,
             record_timeline=False,
+            pristine_events=traces[SWEEP_REGIME],
         )
         hsum = hres.summary_dict()
         hsum["hooks_enabled"] = False
@@ -697,6 +717,7 @@ def run_benchmark_suite(
             config=cfg,
             verify_invariants=verify_invariants,
             record_timeline=False,
+            pristine_events=traces[reg_name],
         )
         nsum = nres.summary_dict()
         ideal_p95 = ablation_lookup[(reg_name, "PhaseGuard-KV")]["ttft_p95_ms"]
@@ -729,10 +750,14 @@ def run_benchmark_suite(
     cross_model_rows = _run_cross_model_generalization(seed=seed, verify_invariants=verify_invariants)
 
     # 8. Offline Pareto grid sensitivity analysis vs zero-tuning PhaseGuard-KV v3
-    pareto_sensitivity = _run_pareto_grid_sensitivity(traces, cfg, ablation_lookup)
+    pareto_sensitivity = _run_pareto_grid_sensitivity(
+        traces, cfg, ablation_lookup, verify_invariants=verify_invariants
+    )
 
     # 9. Chunked prefill compute-transfer overlap comparison
-    overlap_rows = _run_chunked_prefill_overlap_comparison(traces, cfg, ablation_lookup)
+    overlap_rows = _run_chunked_prefill_overlap_comparison(
+        traces, cfg, ablation_lookup, verify_invariants=verify_invariants
+    )
 
     # 10. Honest cost & side-effects attribution summary (Solved X -> Caused Y, strictly stratified background class)
     cost_side_effects: list[dict[str, Any]] = []
@@ -764,10 +789,12 @@ def run_benchmark_suite(
         )
 
     # 11. SGLang Topic 3.2 Closed-Loop Pure-CPU 4-Policy x Capacity Matrix (lru, slru, tlru, priority + PhaseGuard-KV)
+    sglang_native_json_path = out_dir / "sglang_agentic_trace_native.json"
     sglang_trace_sample_path = out_dir / "sglang_agentic_trace_sample.jsonl"
+    export_sglang_agentic_trace_json(traces[SWEEP_REGIME], sglang_native_json_path, page_size=cfg.block_size_tokens)
     export_sglang_agentic_trace_jsonl(traces[SWEEP_REGIME], sglang_trace_sample_path, page_size=cfg.block_size_tokens)
-    sglang_sessions, sglang_trace_meta = load_sglang_agentic_trace_jsonl_with_metadata(
-        sglang_trace_sample_path, page_size=cfg.block_size_tokens
+    sglang_sessions, sglang_trace_meta = load_sglang_agentic_trace_with_metadata(
+        sglang_native_json_path, page_size=cfg.block_size_tokens
     )
     sglang_t32_matrix = evaluate_sglang_t32_matrix(
         sglang_sessions,
@@ -775,6 +802,34 @@ def run_benchmark_suite(
         policies=SGLANG_T32_POLICIES + ("PhaseGuard-KV",),
         base_config=cfg,
         l1_only_sglang_mode=True,
+        use_recorded_assistant_history=True,
+        verify_invariants=verify_invariants,
+    )
+
+    # Compute exact dynamic invariant verification counts across ALL 214 simulation invocations
+    core_rows_all = (
+        ablation_rows
+        + sweep_rows
+        + sanity_rows
+        + mooncake_compat_rows
+        + paired_hooks_off_rows
+        + imperfect_signal_rows
+    )
+    core_verified = sum(1 for r in core_rows_all if r.get("invariants_verified") is True)
+    cross_model_verified = sum(int(r.get("verified_invocations", 0)) for r in cross_model_rows)
+    cross_model_total = len(cross_model_rows) * 3
+    pareto_verified = int(pareto_sensitivity.get("verified_runs", 0))
+    pareto_total = int(pareto_sensitivity.get("total_runs", 0))
+    overlap_verified = sum(int(r.get("verified_invocations", 0)) for r in overlap_rows)
+    overlap_total = len(overlap_rows) * 2
+    sglang_t32_verified = sum(1 for r in sglang_t32_matrix if r.get("invariants_verified") is True)
+    sglang_t32_total = len(sglang_t32_matrix)
+
+    total_invocations = (
+        len(core_rows_all) + cross_model_total + pareto_total + overlap_total + sglang_t32_total
+    )
+    verified_invocations = (
+        core_verified + cross_model_verified + pareto_verified + overlap_verified + sglang_t32_verified
     )
 
     summary_payload: dict[str, Any] = {
@@ -783,6 +838,12 @@ def run_benchmark_suite(
             "version": "4.2.0",
             "seed": seed,
             "total_runs": len(ablation_rows) + len(sweep_rows) + len(sanity_rows),
+            "total_invocations": total_invocations,
+            "verified_invocations": verified_invocations,
+            "core_verified_runs": core_verified,
+            "core_total_runs": len(core_rows_all),
+            "sglang_t32_verified_runs": sglang_t32_verified,
+            "sglang_t32_total_runs": sglang_t32_total,
             "production_regimes": list(PRODUCTION_REGIMES),
             "policies": list(POLICY_NAMES),
             "sglang_t32_policies": list(SGLANG_T32_POLICIES),
@@ -791,6 +852,7 @@ def run_benchmark_suite(
             "pathological_regime": PATHOLOGICAL_REGIME,
             "open_trace_formats": [
                 "radixpulse_jsonl",
+                "sglang_agentic_trace_native_json",
                 "sglang_agentic_trace_jsonl",
                 "mooncake_fast25_jsonl",
                 "vllm_burstgpt_csv",
@@ -798,12 +860,13 @@ def run_benchmark_suite(
             "zero_sharing_sanity_passed": sanity_passed,
             "zero_sharing_p95_ms": round(base_p95, 6),
             "zero_sharing_num_requests": len(zero_events),
-            "invariants_verified_all_runs": bool(verify_invariants),
+            "invariants_verified_all_runs": (verified_invocations == total_invocations),
             "hardware_calibration_status": "baseline_32b_analytical_plus_real_gpu_7b_calibration",
             "radix_lru_baseline_note": "Leaf-Priority Radix Attention approx.",
             "mooncake_compat_note": "Mooncake FAST'25 JSONL Schema Compatible (Self-Roundtrip Verified; Real Cluster Calibration Planned for Phase 2)",
             "mooncake_adapter_metadata": mooncake_adapter_meta.to_dict(),
             "sglang_agentic_trace_metadata": sglang_trace_meta.to_dict(),
+            "sglang_agentic_trace_native_file": sglang_native_json_path.name,
         },
         "hardware_config": cfg.to_dict(),
         "headline_comparisons": headline,

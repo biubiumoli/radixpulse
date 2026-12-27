@@ -306,8 +306,32 @@ def build_mixed_audio_wav(
         wf.writeframes(pcm.tobytes())
 
 
-def make_act5_archived_summary_html(evict_data: dict, cal_data: dict, bench_data: dict) -> str:
+def make_act5_archived_summary_html(
+    evict_data: dict,
+    cal_data: dict,
+    bench_data: dict,
+    *,
+    evict_path: pathlib.Path = REAL_GPU_EVICT_JSON,
+    cal_path: pathlib.Path = REAL_GPU_CAL_JSON,
+    bench_path: pathlib.Path = RESULTS_JSON,
+    pyproject_path: pathlib.Path = WORK_DIR / "pyproject.toml",
+) -> str:
     """Honest, clearly labeled Archived Benchmark Summary card reading 100% from real JSONs (ZERO hardcoded fallbacks)."""
+    def _rel(p: pathlib.Path) -> str:
+        try:
+            return p.resolve().relative_to(WORK_DIR.resolve()).as_posix()
+        except ValueError:
+            return p.name
+
+    evict_rel = _rel(evict_path)
+    cal_rel = _rel(cal_path)
+    bench_rel = _rel(bench_path)
+    pyproject_rel = _rel(pyproject_path)
+    raw_dir = bench_path.parent / "raw"
+    raw_files = sorted(p.name for p in raw_dir.glob("*.json")) if raw_dir.exists() else []
+    raw_label = " + ".join(raw_files) if raw_files else "results/raw/*.json"
+    native_trace_name = str(bench_data.get("metadata", {}).get("sglang_agentic_trace_native_file", "sglang_agentic_trace_native.json"))
+
     agg = evict_data["aggregate"]
     st = agg["stock_lru"]
     pg = agg["phaseguard"]
@@ -328,7 +352,7 @@ def make_act5_archived_summary_html(evict_data: dict, cal_data: dict, bench_data
     cards_data = [
         {
             "idx": "01",
-            "tag": "results/real_gpu_eviction.json · VERTEX A100-40GB",
+            "tag": f"{evict_rel} · VERTEX A100-40GB",
             "title": "真机 A100 + vLLM 100% KV 池驱逐实证",
             "accent": "#10B981",
             "rows": [
@@ -340,7 +364,7 @@ def make_act5_archived_summary_html(evict_data: dict, cal_data: dict, bench_data
         },
         {
             "idx": "02",
-            "tag": "results/real_gpu_calibration.json · EXACT 2-HOP MATH",
+            "tag": f"{cal_rel} · EXACT 2-HOP MATH",
             "title": "真卡硬件校准与 2-Hop L3 倒挂临界",
             "accent": "#FF5A36",
             "rows": [
@@ -352,21 +376,21 @@ def make_act5_archived_summary_html(evict_data: dict, cal_data: dict, bench_data
         },
         {
             "idx": "03",
-            "tag": "results/benchmark_summary.json · SGLANG TOPIC 3.2 (8 GiB L1)",
+            "tag": f"{bench_rel} · SGLANG TOPIC 3.2 (8 GiB L1)",
             "title": "纯 CPU 闭环四策略命中率矩阵（ClosedLoopReplayer）",
             "accent": "#38BDF8",
             "mono_lines": t32_lines,
         },
         {
             "idx": "04",
-            "tag": "pyproject.toml · APACHE-2.0 · PURE PYTHON 3 STDLIB",
+            "tag": f"{pyproject_rel} · APACHE-2.0 · PURE PYTHON 3 STDLIB",
             "title": "独立可 pip install 开源仓与复现契约",
             "accent": "#F59E0B",
             "rows": [
                 ("打包与零依赖内核", "pip install -e . · Apache-2.0 · 纯 Python 3.11+ 标准库"),
-                ("开放轨迹与闭环对齐", "SGLang agentic-trace / AgentX Weka / Mooncake / BurstGPT"),
+                ("原生轨迹与闭环对齐", f"{native_trace_name} / AgentX Weka / Mooncake"),
                 ("自动化校验与零共享", f"zero_sharing_random 0.00% 命中 / {float(bench_data['metadata']['zero_sharing_p95_ms']):.2f} ms 零偏差"),
-                ("真卡原始数据随仓打包", "real_gpu_calibration_v4_raw.json + real_gpu_eviction_v4_raw.json"),
+                ("真卡原始数据随仓打包", raw_label),
             ],
         },
     ]

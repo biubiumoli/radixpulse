@@ -2822,24 +2822,384 @@ def test_v42_closed_loop_replayer_causality_recorded_history_and_reconcile_bar()
     for row in matrix:
         assert abs(row["sglang_cache_hit_rate"] - (96 / 176)) < 1e-4
 
-    # 3. Official SGLang Topic 3.2 hit-rate reconciliation bar
-    r_exc = reconcile_hit_rates([
-        {"policy": "lru", "capacity_label": "4G", "sim_hit_rate": 0.500, "server_hit_rate": 0.506},
-        {"policy": "slru", "capacity_label": "4G", "sim_hit_rate": 0.520, "server_hit_rate": 0.512},
-    ])
+    # 3. Official SGLang Topic 3.2 hit-rate reconciliation bar (complete 4-policy x 2-capacity matrices)
+    def _full_matrix(err_map: dict[tuple[str, str], tuple[float, float]]) -> list[dict[str, object]]:
+        rows: list[dict[str, object]] = []
+        for cap in ("4G", "8G"):
+            for pol in ("lru", "slru", "tlru", "priority"):
+                sim_h, srv_h = err_map.get((pol, cap), (0.500, 0.505))
+                rows.append({"policy": pol, "capacity_label": cap, "sim_hit_rate": sim_h, "server_hit_rate": srv_h})
+        return rows
+
+    r_exc = reconcile_hit_rates(_full_matrix({("lru", "4G"): (0.500, 0.506), ("slru", "8G"): (0.520, 0.512)}))
     assert r_exc["grade"] == "EXCELLENT" and r_exc["passes_official_bar"] is True
 
-    r_pass = reconcile_hit_rates([
-        {"policy": "lru", "capacity_label": "4G", "sim_hit_rate": 0.500, "server_hit_rate": 0.518},
-        {"policy": "tlru", "capacity_label": "4G", "sim_hit_rate": 0.520, "server_hit_rate": 0.505},
-    ])
+    r_pass = reconcile_hit_rates(_full_matrix({
+        (pol, cap): (0.500, 0.518) for cap in ("4G", "8G") for pol in ("lru", "slru", "tlru", "priority")
+    }))
     assert r_pass["grade"] == "PASS" and r_pass["passes_official_bar"] is True
 
-    r_fail_max = reconcile_hit_rates([
-        {"policy": "lru", "capacity_label": "4G", "sim_hit_rate": 0.500, "server_hit_rate": 0.500},
-        {"policy": "priority", "capacity_label": "4G", "sim_hit_rate": 0.500, "server_hit_rate": 0.560},
-    ])
+    r_fail_max = reconcile_hit_rates(_full_matrix({("priority", "4G"): (0.500, 0.560)}))
     assert r_fail_max["grade"] == "FAIL" and r_fail_max["passes_official_bar"] is False
+
+
+# ---------------------------------------------------------------------------
+# 15. Round-2 Audit Closure Tests (RP-R2-02..10 & RP-P1-02)
+# ---------------------------------------------------------------------------
+
+
+def test_r2_02_and_03_native_sglang_agentic_trace_dataset_and_deterministic_token_chunking(tmp_path: Path) -> None:
+    """RP-R2-02 & RP-R2-03: Native upstream SGLang AgenticTraceDataset .json schema compatibility
+    plus deterministic word-scaled content and message->page block chunking when block_ids are absent."""
+    from radixpulse import (
+        detect_and_load_trace,
+        export_sglang_agentic_trace_json,
+        load_sglang_agentic_trace_with_metadata,
+        messages_to_page_block_ids,
+        tokenize_text_deterministic,
+    )
+
+    evts = generate_regime_trace("mixed_production_diurnal", seed=2027)
+    native_path = tmp_path / "sglang_native.json"
+    native_no_blks = tmp_path / "sglang_native_no_blocks.json"
+    export_sglang_agentic_trace_json(evts, native_path, page_size=16, include_block_ids=True)
+    export_sglang_agentic_trace_json(evts, native_no_blks, page_size=16, include_block_ids=False)
+
+    # 1. Validate using exact upstream sgl-project/sglang/python/sglang/benchmark/datasets/agentic_trace.py logic
+    data = json.loads(native_path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    assert isinstance(data.get("metadata"), dict)
+    conversations = data.get("conversations", [])
+    assert isinstance(conversations, list) and len(conversations) == 149
+
+    parsed_prompts = 0
+    for conversation in conversations:
+        assert isinstance(conversation, list) and len(conversation) >= 1
+        prompt = [turn["messages"] for turn in conversation if turn.get("messages")]
+        prompt_len = int(conversation[0].get("prompt_tokens", 0))
+        assert len(prompt) == len(conversation)
+        assert prompt_len > 0
+        # Every turn's messages MUST hold ONLY non-assistant deltas
+        for turn_msgs in prompt:
+            assert isinstance(turn_msgs, list) and len(turn_msgs) >= 1
+            for m in turn_msgs:
+                assert m["role"] != "assistant", f"Unexpected assistant message in turn delta: {m}"
+                assert len(tokenize_text_deterministic(m["content"])) >= 1
+        # Turn 0 deterministic word count matches prompt_tokens
+        t0_words = sum(len(tokenize_text_deterministic(m["content"])) for m in conversation[0]["messages"])
+        assert t0_words == prompt_len
+        parsed_prompts += 1
+    assert parsed_prompts == 149
+
+    # 2. Load native .json WITHOUT block_ids -> deterministic messages_to_page_block_ids preserves shared prefix!
+    sessions_nb, meta_nb = load_sglang_agentic_trace_with_metadata(native_no_blks, page_size=16)
+    assert meta_nb.input_format == "sglang_agentic_trace_native_json"
+    assert meta_nb.num_sessions == 149
+    assert meta_nb.num_turns == 286
+    swe_sessions = [s for s in sessions_nb if s.session_id.startswith("mix_swe_")]
+    assert len(swe_sessions) >= 2
+    # Two SWE sessions sharing system prompt produce identical leading tokp_* pages without explicit block_ids!
+    assert swe_sessions[0].turns[0].block_ids[0].startswith("tokp_")
+    assert swe_sessions[0].turns[0].block_ids[:16] == swe_sessions[1].turns[0].block_ids[:16]
+    # Multi-turn prefix growth keeps Turn 0 prompt blocks as exact prefix of Turn 1!
+    t0_blks = swe_sessions[0].turns[0].block_ids
+    t1_blks = swe_sessions[0].turns[1].block_ids
+    assert t1_blks[: len(t0_blks)] == t0_blks
+
+    # Direct messages_to_page_block_ids determinism & role separation
+    b1 = messages_to_page_block_ids([{"role": "system", "content": "a " * 16}, {"role": "user", "content": "b " * 16}], page_size=16)
+    b2 = messages_to_page_block_ids([{"role": "system", "content": "a " * 16}, {"role": "user", "content": "c " * 16}], page_size=16)
+    assert len(b1) == 2 and b1[0] == b2[0] and b1[1] != b2[1]
+
+    # Auto-detection loads native .json cleanly
+    auto_evts = detect_and_load_trace(native_path, fmt="auto")
+    assert sum(1 for e in auto_evts if e.event_type == "LLM_STEP") == 286
+
+
+def test_r2_04_closed_loop_replayer_chronological_cross_session_causality() -> None:
+    """RP-R2-04: Min-heap scheduler enforces monotonically non-decreasing timestamps across ALL
+    concurrent sessions and NEVER leaks future TOOL_CALL_EMIT hooks into earlier requests."""
+    from radixpulse import AgenticSessionTrace, AgenticTurn, ClosedLoopReplayer, OfflineSimulatorBackend
+
+    # Session A starts at t=0ms with a large output (long e2e ~ 1500ms) -> finishes around ~1520ms.
+    # Session B arrives at t=50ms with short output (finishes ~90ms), waits 30ms, resumes at ~120ms
+    # (STRICTLY BEFORE Session A finishes Turn 0!).
+    # Session C arrives at t=200ms.
+    sessions = [
+        AgenticSessionTrace(
+            session_id="sess_A",
+            arrival_ts_ms=0.0,
+            turns=(
+                AgenticTurn(0, 64, 120, tool_wait_ms=250.0, user_message="a0", recorded_assistant_reply="ra0", block_ids=("s0", "a0", "a1", "a2"), output_block_ids=("ao0",)),
+                AgenticTurn(1, 96, 16, tool_wait_ms=0.0, user_message="a1", recorded_assistant_reply="ra1", block_ids=("s0", "a0", "a1", "a2", "ao0", "a3"), output_block_ids=("ao1",)),
+            ),
+        ),
+        AgenticSessionTrace(
+            session_id="sess_B",
+            arrival_ts_ms=50.0,
+            turns=(
+                AgenticTurn(0, 32, 2, tool_wait_ms=30.0, user_message="b0", recorded_assistant_reply="rb0", block_ids=("s0", "b0"), output_block_ids=("bo0",)),
+                AgenticTurn(1, 48, 2, tool_wait_ms=0.0, user_message="b1", recorded_assistant_reply="rb1", block_ids=("s0", "b0", "bo0"), output_block_ids=("bo1",)),
+            ),
+        ),
+        AgenticSessionTrace(
+            session_id="sess_C",
+            arrival_ts_ms=200.0,
+            turns=(
+                AgenticTurn(0, 32, 4, tool_wait_ms=0.0, user_message="c0", recorded_assistant_reply="rc0", block_ids=("s0", "c0"), output_block_ids=("co0",)),
+            ),
+        ),
+    ]
+
+    backend = OfflineSimulatorBackend(policy="PhaseGuard-KV", emit_tool_hooks=True, verify_invariants=True)
+    res = ClosedLoopReplayer(backend, use_recorded_assistant_history=True).replay(sessions)
+    assert res.invariants_verified is True
+
+    # 1. Every single timestamp observed by the backend/policy MUST be monotonically non-decreasing!
+    obs_ts = backend.observed_timestamps
+    assert len(obs_ts) >= 8
+    for i in range(1, len(obs_ts)):
+        assert obs_ts[i] >= obs_ts[i - 1], f"Time-travel violation at index {i}: {backend.observed_events[i - 1]} -> {backend.observed_events[i]}"
+
+    # 2. Session A's TOOL_CALL_EMIT MUST occur strictly AFTER Session B's both turns & Session C's turn!
+    idx_a_tool = next(i for i, (_, kind, sid) in enumerate(backend.observed_events) if kind == "TOOL_CALL_EMIT" and sid == "sess_A")
+    idx_b_t1 = max(i for i, (_, kind, sid) in enumerate(backend.observed_events) if kind == "LLM_STEP" and sid == "sess_B")
+    idx_c_t0 = next(i for i, (_, kind, sid) in enumerate(backend.observed_events) if kind == "LLM_STEP" and sid == "sess_C")
+    assert idx_a_tool > idx_b_t1 and idx_a_tool > idx_c_t0
+
+
+def test_r2_05_live_http_sse_streaming_ttft_fail_closed_usage_and_pacing() -> None:
+    """RP-R2-05: Streaming SSE measures first-chunk TTFT (< E2E), fails closed on missing cached_tokens,
+    and ClosedLoopReplayer decouples simulated_ts_ms from optional pace_tool_waits."""
+    import http.server
+    import threading
+    import time
+    from radixpulse import (
+        AgenticSessionTrace,
+        AgenticTurn,
+        ClosedLoopReplayer,
+        OpenAICompatibleSGLangBackend,
+        ReplayTurnRequest,
+        ReplayTurnResponse,
+    )
+
+    class _MockSSEHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = json.loads(self.rfile.read(length).decode("utf-8"))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+
+            time.sleep(0.025)
+            c1 = {"choices": [{"delta": {"content": "Hello "}}]}
+            self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+            time.sleep(0.055)
+            c2 = {"choices": [{"delta": {"content": "SGLang"}}]}
+            self.wfile.write(f"data: {json.dumps(c2)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+            if self.path.startswith("/good"):
+                cu = {"choices": [], "usage": {"prompt_tokens": 64, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 48}}}
+            else:
+                cu = {"choices": [], "usage": {"prompt_tokens": 64, "completion_tokens": 2}}
+            self.wfile.write(f"data: {json.dumps(cu)}\n\n".encode("utf-8"))
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockSSEHandler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        req = ReplayTurnRequest(
+            session_id="s_live",
+            turn_id=0,
+            dispatch_ts_ms=10.0,
+            prompt_tokens=64,
+            output_tokens=2,
+            messages=({"role": "user", "content": "hi"},),
+            block_ids=("b0",),
+            output_block_ids=("o0",),
+            phase="INIT_SYSTEM",
+            priority=0,
+            regime="unit_test",
+            tool_wait_after_ms=0.0,
+        )
+        good_be = OpenAICompatibleSGLangBackend(f"http://127.0.0.1:{port}/good", "mock-model", stream=True)
+        resp = good_be(req)
+        assert resp.assistant_text == "Hello SGLang"
+        assert resp.prompt_tokens == 64 and resp.cached_tokens == 48 and resp.output_tokens == 2
+        assert resp.ttft_ms >= 15.0
+        assert resp.e2e_latency_ms >= resp.ttft_ms + 35.0, (
+            f"Expected streaming TTFT ({resp.ttft_ms:.1f}ms) strictly less than E2E ({resp.e2e_latency_ms:.1f}ms)"
+        )
+
+        # Fail-closed when cached_tokens is omitted!
+        bad_be = OpenAICompatibleSGLangBackend(f"http://127.0.0.1:{port}/missing", "mock-model", stream=True)
+        with pytest.raises(ValueError, match="cached_tokens"):
+            bad_be(req)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Verify simulated_ts_ms vs pace_tool_waits separation
+    sess = AgenticSessionTrace(
+        session_id="p_s0",
+        arrival_ts_ms=100.0,
+        turns=(
+            AgenticTurn(0, 32, 8, tool_wait_ms=500.0, user_message="u0", recorded_assistant_reply="a0"),
+            AgenticTurn(1, 64, 8, tool_wait_ms=0.0, user_message="u1", recorded_assistant_reply="a1"),
+        ),
+    )
+
+    def _instant_be(r: ReplayTurnRequest) -> ReplayTurnResponse:
+        return ReplayTurnResponse(r.session_id, r.turn_id, r.dispatch_ts_ms, r.dispatch_ts_ms + 40.0, 10.0, 40.0, r.prompt_tokens, 0, r.output_tokens, "live")
+
+    sleeps_off: list[float] = []
+    res_off = ClosedLoopReplayer(_instant_be, pace_tool_waits=False, sleep_fn=sleeps_off.append).replay([sess])
+    assert sleeps_off == []
+    assert abs(res_off.turns[1].simulated_ts_ms - 640.0) < 1e-6
+
+    sleeps_on: list[float] = []
+    fake_clock = [10.0]
+    res_on = ClosedLoopReplayer(
+        _instant_be,
+        pace_tool_waits=True,
+        time_scale=0.5,
+        sleep_fn=sleeps_on.append,
+        clock_fn=lambda: fake_clock[0],
+    ).replay([sess])
+    assert len(sleeps_on) == 1 and abs(sleeps_on[0] - 0.25) < 1e-9
+    # simulated_ts_ms remains exact unscaled trace time (100 + 40 + 500 = 640 ms)
+    assert abs(res_on.turns[1].simulated_ts_ms - 640.0) < 1e-6
+
+
+def test_r2_06_reconcile_hit_rates_exact_decimal_boundaries_and_matrix_completeness() -> None:
+    """RP-R2-06: Exact Decimal boundary precision (0.50 vs 0.51 -> EXCELLENT; 0.50 vs 0.52 -> PASS)
+    and mandatory 4-policy x >=2-capacity unique matrix completeness."""
+    from radixpulse import reconcile_hit_rates
+
+    def _grid(sim_val: float, srv_val: float) -> list[dict[str, object]]:
+        return [
+            {"policy": pol, "capacity_label": cap, "sim_hit_rate": sim_val, "server_hit_rate": srv_val}
+            for cap in ("4G", "8G")
+            for pol in ("lru", "slru", "tlru", "priority")
+        ]
+
+    # Exact 1.0 pp boundary (0.50 vs 0.51) MUST be EXCELLENT (previously failed due to binary float 1.0000000000000009!)
+    r_1pp = reconcile_hit_rates(_grid(0.50, 0.51))
+    assert r_1pp["grade"] == "EXCELLENT"
+    assert r_1pp["passes_official_bar"] is True
+    assert r_1pp["mean_abs_error_pp"] == 1.0
+    assert r_1pp["matrix_complete"] is True
+
+    # Exact 2.0 pp boundary (0.50 vs 0.52) MUST be PASS (previously failed due to binary float 2.0000000000000018!)
+    r_2pp = reconcile_hit_rates(_grid(0.50, 0.52))
+    assert r_2pp["grade"] == "PASS"
+    assert r_2pp["passes_official_bar"] is True
+    assert r_2pp["mean_abs_error_pp"] == 2.0
+
+    # Single unknown policy MUST return INCOMPLETE_MATRIX & passes_official_bar=False!
+    r_unk = reconcile_hit_rates([{"policy": "unknown_foo", "capacity_label": "4G", "sim_hit_rate": 0.50, "server_hit_rate": 0.50}])
+    assert r_unk["grade"] == "INCOMPLETE_MATRIX"
+    assert r_unk["passes_official_bar"] is False
+    assert r_unk["matrix_complete"] is False
+    assert set(r_unk["missing_policies"]) == {"lru", "slru", "tlru", "priority"}
+
+    # Single capacity only -> INCOMPLETE_MATRIX
+    r_one_cap = reconcile_hit_rates([
+        {"policy": pol, "capacity_label": "8G", "sim_hit_rate": 0.50, "server_hit_rate": 0.50}
+        for pol in ("lru", "slru", "tlru", "priority")
+    ])
+    assert r_one_cap["grade"] == "INCOMPLETE_MATRIX" and r_one_cap["passes_official_bar"] is False
+
+    # Missing cell -> INCOMPLETE_MATRIX
+    partial = _grid(0.50, 0.50)[:-1]
+    r_miss = reconcile_hit_rates(partial)
+    assert r_miss["grade"] == "INCOMPLETE_MATRIX" and r_miss["passes_official_bar"] is False
+    assert len(r_miss["missing_cells"]) == 1
+
+    # Duplicate cell -> INCOMPLETE_MATRIX
+    dup = _grid(0.50, 0.50) + [{"policy": "lru", "capacity_label": "4G", "sim_hit_rate": 0.50, "server_hit_rate": 0.50}]
+    r_dup = reconcile_hit_rates(dup)
+    assert r_dup["grade"] == "INCOMPLETE_MATRIX" and r_dup["passes_official_bar"] is False
+    assert r_dup["duplicate_cells"] == [["lru", "4G"]]
+
+
+def test_r2_07_and_p1_02_pristine_background_step_count_invariant_and_honest_invariants() -> None:
+    """RP-P1-02 & RP-R2-07: background_step_count stays identically 80 across ideal, hooks-off, and
+    perturbed runs; invariants_verified honestly reflects whether per-step verification executed."""
+    evts = generate_regime_trace("mixed_production_diurnal", seed=2027)
+
+    r_ideal_pg = simulate_trace(evts, policy="PhaseGuard-KV", verify_invariants=True)
+    r_ideal_rl = simulate_trace(evts, policy="RadixLRU", verify_invariants=False)
+    r_hooksoff_flag = simulate_trace(evts, policy="PhaseGuard-KV", hooks_enabled=False, verify_invariants=True)
+    r_hooksoff_pristine = simulate_trace(
+        [e for e in evts if e.event_type == "LLM_STEP"],
+        policy="PhaseGuard-KV",
+        pristine_events=evts,
+        verify_invariants=True,
+    )
+    noise_50 = SignalNoiseConfig(tool_emit_delay_ms=150.0, global_hook_drop_prob=0.50, seed=2027)
+    noise_70 = SignalNoiseConfig(tool_emit_delay_ms=300.0, global_hook_drop_prob=0.70, seed=2027)
+    r_pert_50 = simulate_trace(evts, policy="PhaseGuard-KV", signal_noise=noise_50, verify_invariants=True)
+    noisy_70, _ = apply_signal_imperfections(evts, noise_70)
+    r_pert_70 = simulate_trace(noisy_70, policy="PhaseGuard-KV", pristine_events=evts, verify_invariants=True)
+
+    for label, r in (
+        ("ideal_pg", r_ideal_pg),
+        ("ideal_rl", r_ideal_rl),
+        ("hooks_off_flag", r_hooksoff_flag),
+        ("hooks_off_pristine", r_hooksoff_pristine),
+        ("pert_50", r_pert_50),
+        ("pert_70", r_pert_70),
+    ):
+        assert r.background_step_count == 80, f"Background step drift in {label}: got {r.background_step_count}, expected 80"
+
+    assert r_ideal_pg.invariants_verified is True
+    assert r_ideal_rl.invariants_verified is False
+
+
+def test_r2_10_cli_replay_closed_loop_propagates_recorded_history_and_verify_flags(tmp_path: Path) -> None:
+    """RP-R2-10: CLI `replay-closed-loop --no-recorded-history --verify-invariants` propagates both
+    flags cleanly into `evaluate_sglang_t32_matrix`."""
+    from radixpulse import export_sglang_agentic_trace_json
+
+    evts = generate_regime_trace("multi_turn_tool_loop", seed=2027)[:60]
+    native_json = tmp_path / "mini_native.json"
+    out_json = tmp_path / "cl_out.json"
+    export_sglang_agentic_trace_json(evts, native_json)
+
+    rc = cli.main(
+        [
+            "replay-closed-loop",
+            "--trace",
+            str(native_json),
+            "--policies",
+            "lru,slru",
+            "--capacities-gib",
+            "4,8",
+            "--no-recorded-history",
+            "--verify-invariants",
+            "--output-json",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert payload["use_recorded_assistant_history"] is False
+    assert payload["verify_invariants"] is True
+    assert len(payload["matrix"]) == 4
+    for row in payload["matrix"]:
+        assert row["use_recorded_assistant_history"] is False
+        assert row["invariants_verified"] is True
+
 
 
 

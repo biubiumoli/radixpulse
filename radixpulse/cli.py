@@ -16,8 +16,9 @@ from .sglang_trace import (
     ClosedLoopReplayer,
     OfflineSimulatorBackend,
     evaluate_sglang_t32_matrix,
+    export_sglang_agentic_trace_json,
     export_sglang_agentic_trace_jsonl,
-    load_sglang_agentic_trace_jsonl,
+    load_sglang_agentic_trace,
 )
 from .simulator import simulate_trace
 from .traces import write_all_traces
@@ -87,18 +88,30 @@ def _build_parser() -> argparse.ArgumentParser:
     # export-sglang-trace
     p_sg = sub.add_parser(
         "export-sglang-trace",
-        help="Export a RadixPulse trace into SGLang bench_serving agentic-trace JSONL.",
+        help="Export a RadixPulse trace into native upstream SGLang agentic-trace JSON (.json) or JSONL (.jsonl).",
     )
     p_sg.add_argument("--trace", type=str, required=True, help="Path to input RadixPulse .jsonl trace.")
-    p_sg.add_argument("--output", type=str, required=True, help="Path to output SGLang agentic-trace .jsonl file.")
+    p_sg.add_argument(
+        "--output",
+        type=str,
+        required=True,
+        help="Path to output SGLang agentic-trace .json (native) or .jsonl file.",
+    )
+    p_sg.add_argument(
+        "--format",
+        type=str,
+        default="auto",
+        choices=["auto", "json", "jsonl"],
+        help="Output format: auto (infer from suffix; .json -> native SGLang AgenticTraceDataset), json, or jsonl.",
+    )
     p_sg.add_argument("--page-size", type=int, default=16, help="Page size in tokens (default 16).")
 
     # replay-closed-loop
     p_cl = sub.add_parser(
         "replay-closed-loop",
-        help="Run pure-CPU ClosedLoopReplayer on a SGLang agentic-trace / AgentX Weka JSONL across T3.2 policies.",
+        help="Run pure-CPU ClosedLoopReplayer on a SGLang agentic-trace (.json/.jsonl) or AgentX Weka trace across T3.2 policies.",
     )
-    p_cl.add_argument("--trace", type=str, required=True, help="Path to SGLang agentic-trace or AgentX Weka JSONL.")
+    p_cl.add_argument("--trace", type=str, required=True, help="Path to SGLang agentic-trace (.json/.jsonl) or AgentX Weka trace.")
     p_cl.add_argument(
         "--policies",
         type=str,
@@ -115,7 +128,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--recorded-history",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Use recorded assistant replies for deterministic simulator-vs-server token parity (default True).",
+        help="Use recorded assistant replies for deterministic prefix-history replay (default True).",
+    )
+    p_cl.add_argument(
+        "--verify-invariants",
+        action="store_true",
+        help="Verify cache invariants at every closed-loop event step.",
     )
     p_cl.add_argument("--output-json", type=str, default=None, help="Optional file path to write JSON matrix output.")
 
@@ -196,24 +214,48 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "export-sglang-trace":
         events = load_trace_jsonl(args.trace)
-        out = export_sglang_agentic_trace_jsonl(events, args.output, page_size=args.page_size)
-        print(f"Exported SGLang bench_serving agentic-trace JSONL -> {out}")
+        out_p = Path(args.output)
+        fmt = args.format
+        if fmt == "auto":
+            fmt = "json" if out_p.suffix.lower() == ".json" else "jsonl"
+        if fmt == "json":
+            out = export_sglang_agentic_trace_json(events, out_p, page_size=args.page_size)
+            print(f"Exported native upstream SGLang agentic-trace JSON -> {out}")
+        else:
+            out = export_sglang_agentic_trace_jsonl(events, out_p, page_size=args.page_size)
+            print(f"Exported SGLang agentic-trace JSONL -> {out}")
         return 0
 
     if args.command == "replay-closed-loop":
-        sessions = load_sglang_agentic_trace_jsonl(args.trace)
+        sessions = load_sglang_agentic_trace(args.trace)
         policies = [p.strip() for p in args.policies.split(",") if p.strip()]
         caps = [validate_float("capacity_gib", float(c.strip()), strict_positive=True) for c in args.capacities_gib.split(",") if c.strip()]
+        use_rec = bool(args.recorded_history)
+        verify_inv = bool(args.verify_invariants)
         if len(caps) == 1 and len(policies) == 1:
             cfg = HardwareConfig(l1_hbm_capacity_bytes=int(round(caps[0] * GIB)), l2_dram_capacity_bytes=0, l3_ssd_capacity_bytes=0)
-            backend = OfflineSimulatorBackend(policy=policies[0], config=cfg, l1_only_sglang_mode=True)
-            res = ClosedLoopReplayer(backend, use_recorded_assistant_history=bool(args.recorded_history)).replay(sessions)
+            backend = OfflineSimulatorBackend(
+                policy=policies[0],
+                config=cfg,
+                l1_only_sglang_mode=True,
+                emit_tool_hooks=(policies[0] in ("PhaseGuard-KV", "tlru", "TLRU", "priority", "Priority")),
+                verify_invariants=verify_inv,
+            )
+            res = ClosedLoopReplayer(backend, use_recorded_assistant_history=use_rec).replay(sessions)
             payload: dict[str, object] = res.summary_dict()
         else:
-            matrix = evaluate_sglang_t32_matrix(sessions, capacities_gib=caps, policies=policies, l1_only_sglang_mode=True)
+            matrix = evaluate_sglang_t32_matrix(
+                sessions,
+                capacities_gib=caps,
+                policies=policies,
+                l1_only_sglang_mode=True,
+                use_recorded_assistant_history=use_rec,
+                verify_invariants=verify_inv,
+            )
             payload = {
                 "trace": str(args.trace),
-                "use_recorded_assistant_history": bool(args.recorded_history),
+                "use_recorded_assistant_history": use_rec,
+                "verify_invariants": verify_inv,
                 "policies": policies,
                 "capacities_gib": caps,
                 "matrix": matrix,

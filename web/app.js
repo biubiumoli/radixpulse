@@ -96,7 +96,7 @@
       sweep_title: "L1 容量梯度扫描（mixed_production_diurnal）",
       sweep_sub: "固定 L2 = 16 GiB / L3 = 256 GiB，全容量边界 L1 ∈ {4, 8, 16, 32} GiB（16–32G 自然收敛）",
       lbl_l1_budget: "检视 L1 容量点",
-      band4_title: "完整基准与代价账本（按需切换核验 · 199 次仿真调用 / 174 条汇总记录）",
+      band4_title: "完整基准与代价账本（按需切换核验 · 214 次仿真调用 / 189 条汇总记录）",
       sub_ablation: "30 组核心消融",
       sub_crossmodel: "10 组跨模型",
       sub_cost: "Solved X → Caused Y 代价",
@@ -139,7 +139,7 @@
       th_l3_delta: "L3 读出 Δ",
       th_npl1: "纯背景短请求 L1 (RL→PG)",
       t32_mat_title: "SGLang 课题 3.2 纯 CPU 闭环四策略 × 多容量命中率矩阵（<code>ClosedLoopReplayer</code>）",
-      t32_mat_desc: "基于 <code>sglang_agentic_trace_sample.jsonl</code> 与记录态 assistant 历史回放（<code>use_recorded_assistant_history=True</code>），纯 CPU 输出对齐 <code>sglang:cache_hit_rate</code> 的 <code>lru / slru / tlru / priority</code> 与 <code>PhaseGuard-KV</code> 命中率基准。",
+      t32_mat_desc: "基于原生 SGLang <code>sglang_agentic_trace_native.json</code> 与记录态 assistant 历史闭环回放（<code>use_recorded_assistant_history=True</code>，15/15 步守恒校验），纯 CPU 输出对齐 <code>sglang:cache_hit_rate</code> 的 <code>lru / slru / tlru / priority</code> 与 <code>PhaseGuard-KV</code> 命中率基准（Phase 2 将联调实机 SGLang server 分词器）。",
       v3_cost_title: "诚实代价权衡账本（Solved X → Caused Y）· 81 组离线帕累托网格差距与 Chunked Overlap",
       v3_cost_desc: "按真实会话类别严格离线分层（排除 Agent Turn-0 混入），量化软锁对同机纯背景请求的 L1 命中与 TTFT P95 影响、预取引起的真实 PCIe 阻塞（Demand Stall）、未消费预取浪费、剪枝误杀重算（0.000 GiB）、以及零调参自适应策略相对 27 点静态帕累托网格最优解的毫秒差距。",
       th_npl1_delta: "纯背景 L1 / P95",
@@ -249,7 +249,7 @@
       sweep_title: "L1 Capacity Scaling (mixed_production_diurnal)",
       sweep_sub: "Fixed L2 = 16 GiB / L3 = 256 GiB across full boundary L1 ∈ {4, 8, 16, 32} GiB (converges at 16–32 GiB)",
       lbl_l1_budget: "Inspect L1 Budget",
-      band4_title: "Full Benchmark & Cost Ledger (On-Demand Verification · 199 Invocations / 174 Summary Records)",
+      band4_title: "Full Benchmark & Cost Ledger (On-Demand Verification · 214 Invocations / 189 Summary Records)",
       sub_ablation: "30-Run Core Ablation",
       sub_crossmodel: "10-Cell Cross-Model",
       sub_cost: "Solved X → Caused Y Cost",
@@ -292,7 +292,7 @@
       th_l3_delta: "L3 Read Δ",
       th_npl1: "Pure Background L1 (RL→PG)",
       t32_mat_title: "SGLang Topic 3.2 Pure-CPU Closed-Loop 4-Policy × Capacity Matrix (<code>ClosedLoopReplayer</code>)",
-      t32_mat_desc: "Replayed with recorded assistant history (<code>use_recorded_assistant_history=True</code>) on <code>sglang_agentic_trace_sample.jsonl</code>, emitting page-aligned <code>sglang:cache_hit_rate</code> across <code>lru / slru / tlru / priority</code> + <code>PhaseGuard-KV</code>.",
+      t32_mat_desc: "Replayed with chronological closed-loop scheduling and recorded assistant history (<code>use_recorded_assistant_history=True</code>, 15/15 verified) on native SGLang <code>sglang_agentic_trace_native.json</code>, emitting page-aligned <code>sglang:cache_hit_rate</code> across <code>lru / slru / tlru / priority</code> + <code>PhaseGuard-KV</code> (live SGLang tokenizer calibration in Phase 2).",
       v3_cost_title: "Honest Cost Trade-Off Ledger (Solved X → Caused Y) · 81-Run Pareto Grid Gap & Chunked Overlap",
       v3_cost_desc: "Stratifies offline metrics strictly by true background session class (excluding agent Turn-0), tracking background L1 hit & P95 TTFT, PCIe demand stalls caused by prefetch, wasted prefetch DMA, shed-reuse recompute (0.000 GiB), and adaptive gap to the best of 27 static grid configs.",
       th_npl1_delta: "Pure BG L1 / P95",
@@ -631,7 +631,11 @@
       imperfectList.every((r) => r && r.invariants_verified === true);
 
     if (testsEl) {
-      if (meta.invariants_verified_all_runs === true && extraVerified && totalRuns !== null) {
+      const vInv = isNum(meta.verified_invocations) ? meta.verified_invocations : null;
+      const tInv = isNum(meta.total_invocations) ? meta.total_invocations : null;
+      if (meta.invariants_verified_all_runs === true && extraVerified && vInv !== null && tInv !== null && tInv > 0) {
+        testsEl.textContent = `${vInv}/${tInv} VERIFIED`;
+      } else if (meta.invariants_verified_all_runs === true && extraVerified && totalRuns !== null) {
         const grandTotal = totalRuns + mooncakeRuns + pairedRuns + imperfectRuns;
         testsEl.textContent = `${grandTotal}/${grandTotal} VERIFIED`;
       } else if (meta.invariants_verified_all_runs === false || !extraVerified) {
@@ -2647,9 +2651,22 @@
       } else {
         phaseText = state.lang === "zh" ? "导览 3/3 · 实证" : "TOUR 3/3 · PROOF";
         showBridge = true;
-        bodyText = state.lang === "zh"
-          ? `③ 结果：右舱尾延迟稳在 ${fmtNum(primP95, 1)} ms，较左舱（${fmtNum(baseP95, 1)} ms）压降 ${fmtNum(Math.abs(deltaPct), 1)}%`
-          : `3. Result: Right P95 holds ${fmtNum(primP95, 1)} ms vs ${fmtNum(baseP95, 1)} ms (-${fmtNum(Math.abs(deltaPct), 1)}%).`;
+        const signedPct = baseP95 !== null && primP95 !== null && baseP95 > 0
+          ? ((primP95 - baseP95) / baseP95) * 100
+          : 0;
+        if (Math.abs(signedPct) < 0.05) {
+          bodyText = state.lang === "zh"
+            ? `③ 结果：右舱尾延迟稳在 ${fmtNum(primP95, 1)} ms，较左舱（${fmtNum(baseP95, 1)} ms）持平 0.0%`
+            : `3. Result: Right P95 holds ${fmtNum(primP95, 1)} ms vs ${fmtNum(baseP95, 1)} ms (0.0% flat).`;
+        } else if (signedPct < 0) {
+          bodyText = state.lang === "zh"
+            ? `③ 结果：右舱尾延迟稳在 ${fmtNum(primP95, 1)} ms，较左舱（${fmtNum(baseP95, 1)} ms）压降 ${fmtNum(Math.abs(signedPct), 1)}%`
+            : `3. Result: Right P95 holds ${fmtNum(primP95, 1)} ms vs ${fmtNum(baseP95, 1)} ms (-${fmtNum(Math.abs(signedPct), 1)}%).`;
+        } else {
+          bodyText = state.lang === "zh"
+            ? `③ 结果：右舱尾延迟为 ${fmtNum(primP95, 1)} ms，较左舱（${fmtNum(baseP95, 1)} ms）增加 +${fmtNum(signedPct, 1)}%`
+            : `3. Result: Right P95 is ${fmtNum(primP95, 1)} ms vs ${fmtNum(baseP95, 1)} ms (+${fmtNum(signedPct, 1)}%).`;
+        }
       }
     } else {
       if (progFill) progFill.style.width = "0%";
