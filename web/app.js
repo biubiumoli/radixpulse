@@ -2632,7 +2632,8 @@
       wrap.querySelectorAll(".race-lane").forEach((el) => {
         el.addEventListener("click", () => {
           const pol = el.getAttribute("data-race-pol");
-          if (pol && pol !== state.primaryPolicy && isValidPolicyForRegime(pol)) {
+          if (pol && isValidPolicyForRegime(pol)) {
+            stopGuidedStory({ silent: true });
             state.baselinePolicy = pol;
             $("baseline-policy-select").value = pol;
             resetFxLastFrames();
@@ -2972,11 +2973,48 @@
     }
 
     const orderedRows = [...rows].sort((a, b) => yOf(a.ttft_p95_ms) - yOf(b.ttft_p95_ms) || xOf(a.l3_read_amplification) - xOf(b.l3_read_amplification));
-    const dotCoords = orderedRows.map((r) => ({ policy: r.policy, cx: xOf(r.l3_read_amplification), cy: yOf(r.ttft_p95_ms) }));
+    const dotCoords = orderedRows.map((r) => ({
+      policy: r.policy,
+      cx: xOf(r.l3_read_amplification),
+      cy: yOf(r.ttft_p95_ms),
+    }));
+    // Deterministic micro-repulsion ONLY on stacked/near-coincident dots (< 16px) so every dot & hitbox is cleanly clickable without occlusion!
+    for (let iter = 0; iter < 24; iter++) {
+      let moved = false;
+      for (let i = 0; i < dotCoords.length; i++) {
+        for (let j = i + 1; j < dotCoords.length; j++) {
+          const a = dotCoords[i];
+          const b = dotCoords[j];
+          let dx = b.cx - a.cx;
+          let dy = b.cy - a.cy;
+          let dist = Math.hypot(dx, dy);
+          const minSep = 16.5;
+          if (dist < minSep) {
+            if (dist < 0.01) {
+              const ang = ((i * 2 + j) % 6) * (Math.PI / 3);
+              dx = Math.cos(ang);
+              dy = Math.sin(ang);
+              dist = 1.0;
+            }
+            const push = (minSep - dist) * 0.55;
+            const ux = dx / dist;
+            const uy = dy / dist;
+            a.cx = Math.max(padL + 10, Math.min(W - padR - 10, a.cx - ux * push));
+            a.cy = Math.max(padT + 10, Math.min(padT + plotH - 10, a.cy - uy * push));
+            b.cx = Math.max(padL + 10, Math.min(W - padR - 10, b.cx + ux * push));
+            b.cy = Math.max(padT + 10, Math.min(padT + plotH - 10, b.cy + uy * push));
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+
     const placedBoxes = [
       // Reserve top-left Pareto-optimal banner region so labels never overlap it
       { x0: padL + 2, x1: padL + 275, y0: padT + 2, y1: padT + 22 },
     ];
+    const placedMids = [];
     const pointsHtml = orderedRows
       .map((r, idx) => {
         const st = POLICY_STYLE[r.policy] || { color: "#EDF2F7", radius: 5 };
@@ -3008,7 +3046,16 @@
           { dx: s * 110, dy: 16 },
           { dx: s * 110, dy: -32 },
           { dx: s * 110, dy: 38 },
+          { dx: -s * 54, dy: -28 },
+          { dx: -s * 54, dy: 30 },
+          { dx: -s * 88, dy: -18 },
+          { dx: -s * 88, dy: 22 },
         ];
+
+        const computeMid = (x0, x1, y0, y1) => ({
+          mx: (Math.min(cx - st.radius, x0) + Math.max(cx + st.radius, x1)) / 2,
+          my: (Math.min(cy - st.radius, y0) + Math.max(cy + st.radius, y1)) / 2,
+        });
 
         let chosen = null;
         let fallbackNoBoxClash = null;
@@ -3023,11 +3070,15 @@
           const y1 = ly + 4;
           const clashesBox = placedBoxes.some((b) => !(x1 < b.x0 - 6 || x0 > b.x1 + 6 || y1 < b.y0 - 4 || y0 > b.y1 + 4));
           const clashesDot = dotCoords.some((d) => d.cx >= x0 - 9 && d.cx <= x1 + 9 && d.cy >= y0 - 9 && d.cy <= y1 + 9);
-          if (!clashesBox && !clashesDot) {
+          const { mx, my } = computeMid(x0, x1, y0, y1);
+          const midClashesDot = dotCoords.some((d, di) => di !== idx && Math.hypot(d.cx - mx, d.cy - my) < 11);
+          const midClashesBox = placedBoxes.some((b, bi) => bi > 0 && mx >= b.x0 - 6 && mx <= b.x1 + 6 && my >= b.y0 - 6 && my <= b.y1 + 6);
+          const midClashesMid = placedMids.some((m) => Math.hypot(m.mx - mx, m.my - my) < 11);
+          if (!clashesBox && !clashesDot && !midClashesDot && !midClashesBox && !midClashesMid) {
             chosen = { lx, ly, end };
             break;
           }
-          if (!clashesBox && !fallbackNoBoxClash) {
+          if (!clashesBox && !clashesDot && !fallbackNoBoxClash) {
             fallbackNoBoxClash = { lx, ly, end };
           }
         }
@@ -3036,19 +3087,25 @@
         }
         const bx0 = chosen.end ? chosen.lx - textW : chosen.lx;
         const bx1 = chosen.end ? chosen.lx : chosen.lx + textW;
-        placedBoxes.push({ x0: bx0, x1: bx1, y0: chosen.ly - 12, y1: chosen.ly + 4 });
+        const by0 = chosen.ly - 12;
+        const by1 = chosen.ly + 4;
+        placedBoxes.push({ x0: bx0, x1: bx1, y0: by0, y1: by1 });
+        const { mx: gMidX, my: gMidY } = computeMid(bx0, bx1, by0, by1);
+        placedMids.push({ mx: gMidX, my: gMidY });
 
         const isPG = r.policy === "PhaseGuard-KV";
         const isSelected = state.selectedParetoPolicy === r.policy;
         const dist = Math.hypot(chosen.lx - cx, chosen.ly - 4 - cy);
         const leader = dist > 18
-          ? `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${(chosen.end ? chosen.lx + 3 : chosen.lx - 3).toFixed(1)}" y2="${(chosen.ly - 3).toFixed(1)}" stroke="${st.color}" stroke-width="0.9" opacity="0.65"/>`
+          ? `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${(chosen.end ? chosen.lx + 3 : chosen.lx - 3).toFixed(1)}" y2="${(chosen.ly - 3).toFixed(1)}" stroke="${st.color}" stroke-width="0.9" opacity="0.65" pointer-events="none"/>`
           : "";
 
         return `
           <g class="pareto-pt" data-policy="${r.policy}" tabindex="0" role="button" aria-label="${r.policy}: TTFT P95 ${r.ttft_p95_ms.toFixed(2)} ms, L3 Amp ${r.l3_read_amplification.toFixed(3)}x" style="cursor:pointer;">
             ${leader}
-            ${isPG || isSelected ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${st.radius + 6}" fill="${st.color}" opacity="0.22" />` : ""}
+            <circle cx="${gMidX.toFixed(1)}" cy="${gMidY.toFixed(1)}" r="4.5" fill="transparent" />
+            <rect x="${bx0.toFixed(1)}" y="${by0.toFixed(1)}" width="${(bx1 - bx0).toFixed(1)}" height="${(by1 - by0).toFixed(1)}" fill="transparent" />
+            ${isPG || isSelected ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${st.radius + 6}" fill="${st.color}" opacity="0.22" pointer-events="none" />` : ""}
             <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${st.radius}" fill="${st.color}" stroke="#0C1018" stroke-width="1.8" />
             <text x="${chosen.lx.toFixed(1)}" y="${chosen.ly.toFixed(1)}" text-anchor="${chosen.end ? "end" : "start"}" font-family="SF Mono, Menlo, monospace" font-size="${isPG ? "11.5" : "10.5"}" font-weight="${isPG ? "700" : "500"}" fill="${isPG ? "#FF7A5C" : "#EDF2F7"}">${r.policy}</text>
           </g>
