@@ -432,8 +432,9 @@ def make_act5_archived_summary_html(
       .rv {{ font-family: "SF Mono", Menlo, monospace; font-weight: 700; color: #EDF2F7; text-align: right; }}
       .mono-box {{ background: #0B0E14; border: 1px solid #1E2738; border-radius: 3px; padding: 12px 14px; font-family: "SF Mono", Menlo, monospace; font-size: 13.5px; line-height: 1.75; color: #E2E8F0; white-space: pre; flex: 1; display: flex; flex-direction: column; justify-content: center; }}
       .mono-box .hl {{ color: #34D399; font-weight: 700; }}
-      .foot-bar {{ height: 4px; background: #1B2434; border-radius: 2px; overflow: hidden; margin-top: 4px; }}
+      .foot-bar {{ position: relative; height: 5px; background: #1B2434; border-radius: 2px; overflow: hidden; margin-top: 4px; }}
       .foot-fill {{ height: 100%; background: linear-gradient(90deg, #10B981, #38BDF8, #FF5A36); width: 0%; }}
+      .scan-glow {{ position: absolute; top: 0; bottom: 0; width: 120px; background: linear-gradient(90deg, transparent, rgba(248,250,252,0.55), transparent); left: -120px; }}
     </style></head><body>
       <div class="wrap">
         <div class="top">
@@ -441,10 +442,10 @@ def make_act5_archived_summary_html(
             <span class="kicker">ARCHIVED BENCHMARK SUMMARY · DIRECTLY LOADED FROM PACKAGED JSON ARTIFACTS</span>
             <h1 class="h1">存档实测基准摘要 · RadixPulse v4.2（SGLang 课题 3.2 对齐交付）</h1>
           </div>
-          <span class="meta-badge">SOURCE: results/*.json · ZERO HARDCODED FALLBACKS</span>
+          <span class="meta-badge" id="src-meta-badge">SOURCE: results/*.json · ZERO HARDCODED FALLBACKS</span>
         </div>
         <div class="grid" id="summary-grid"></div>
-        <div class="foot-bar"><div class="foot-fill" id="foot-fill"></div></div>
+        <div class="foot-bar"><div class="foot-fill" id="foot-fill"></div><div class="scan-glow" id="scan-glow"></div></div>
       </div>
       <script>
         const CARDS = {cards_json};
@@ -459,8 +460,15 @@ def make_act5_archived_summary_html(
           return `<div class="card" id="sum-card-${{idx}}" style="border-top-color:${{c.accent}}"><div><div class="ctag">${{c.idx}} · ${{c.tag}}</div><h2 class="ctitle">${{c.title}}</h2></div>${{body}}</div>`;
         }}).join("");
         const footFill = document.getElementById("foot-fill");
+        const scanGlow = document.getElementById("scan-glow");
         window.renderSummaryAt = (progress) => {{
-          footFill.style.width = `${{Math.min(100, Math.max(4, progress * 100)).toFixed(1)}}%`;
+          const pct = Math.min(100, Math.max(4, progress * 100));
+          footFill.style.width = `${{pct.toFixed(1)}}%`;
+          document.body.style.backgroundPosition = `0 0, 0 0, ${{(progress * 72).toFixed(1)}}px ${{(progress * 36).toFixed(1)}}px, ${{(progress * 72).toFixed(1)}}px ${{(progress * 36).toFixed(1)}}px`;
+          if (scanGlow) {{
+            const gx = ((progress * 2.5) % 1.15) * 1344 - 120;
+            scanGlow.style.left = `${{gx.toFixed(1)}}px`;
+          }}
           CARDS.forEach((_, idx) => {{
             const el = document.getElementById(`sum-card-${{idx}}`);
             if (el) el.classList.toggle("vis", progress >= idx * 0.16);
@@ -642,9 +650,9 @@ def main() -> int:
               };
               window.RadixPulseApp.setExternalClockMode(true);
               window.RadixPulseApp.setPlaying(true);
-              window.RadixPulseApp.setSpeed(0.48);
+              window.RadixPulseApp.setSpeed(0.36);
               window.RadixPulseApp.setRegime('mixed_production_diurnal');
-              window.RadixPulseApp.setFrame(84);
+              window.RadixPulseApp.setFrame(96);
             }""")
 
             frame_counter = [0]
@@ -661,119 +669,199 @@ def main() -> int:
                 return composed
 
             # =================================================================
-            # ACT 1: Hero Crisis Race (stays strictly inside dramatic crisis 84..147, ZERO 0.0% wrap)
+            # ACT 1 (0.0s..22.12s): Voice-matched camera framing!
+            #   0.0s..9.5s  : Wide 1.00x establishing view of Hero + both cabins
+            #   9.5s..15.5s : Zoom strictly onto LEFT cabin (cx=0.27, cy=0.58, zoom=1.32) — "左侧传统策略频频击穿显存跌向慢盘"
+            #   15.5s..22.12s: Horizontal pan to RIGHT cabin (cx=0.73, cy=0.58, zoom=1.32) — "右侧相位守护引擎识别等待状态..."
             # =================================================================
-            print(f"[Act 1] Hero Crisis Race (frames 0..{f_act1_end})")
+            print(f"[Act 1] Hero Crisis Race — Voice-Synced Left->Right Pan (frames 0..{f_act1_end})")
             for f in range(0, f_act1_end):
                 page.evaluate("(dt) => window.RadixPulseApp.stepVisualClock(dt)", DT_MS)
-                frac = f / max(1, f_act1_end - 1)
-                if frac < 0.48:
-                    u = ease_in_out(frac / 0.48)
-                    emit_spotlight(0.50, 0.50, lerp(1.00, 1.06, u), "PhaseGuard-KV · 实时显存竞速")
-                elif frac < 0.72:
-                    u = ease_in_out((frac - 0.48) / 0.24)
-                    emit_spotlight(lerp(0.50, 0.58, u), lerp(0.50, 0.62, u), lerp(1.06, 1.32, u), "PhaseGuard-KV · 实时显存竞速")
+                t_s = f / float(FPS)
+                if t_s < 8.6:
+                    emit_spotlight(0.50, 0.50, 1.00, "PhaseGuard-KV · 实时双舱竞速")
+                elif t_s < 9.7:
+                    u = ease_in_out((t_s - 8.6) / 1.1)
+                    emit_spotlight(lerp(0.50, 0.27, u), lerp(0.50, 0.58, u), lerp(1.00, 1.32, u), "左侧基线 · RadixLRU 撞慢盘")
+                elif t_s < 15.1:
+                    emit_spotlight(0.27, 0.58, 1.32, "左侧基线 · RadixLRU 撞慢盘")
+                elif t_s < 16.2:
+                    u = ease_in_out((t_s - 15.1) / 1.1)
+                    emit_spotlight(lerp(0.27, 0.73, u), 0.58, 1.32, "右侧相位守护 · 动态软锁稳尾延迟")
                 else:
-                    u = (frac - 0.72) / 0.28
-                    emit_spotlight(lerp(0.58, 0.52, u), lerp(0.62, 0.54, u), lerp(1.32, 1.12, u), "PhaseGuard-KV · 实时显存竞速")
+                    emit_spotlight(0.73, 0.58, 1.32, "右侧相位守护 · 动态软锁稳尾延迟")
 
             # =================================================================
-            # ACT 2: Tab 02 What-If Physics Sandbox & Live 2.188 GB/s 2-Hop Flip (full-bounds uncropped!)
+            # ACT 2 (22.12s..49.06s): Tab 02 Equal-Height What-If Sandbox & Live 2.188 GB/s Flip (ZERO cropping!)
+            #   22.12s..29.5s : Full-width 1.00x establishing shot of equal-height Tab 02
+            #   29.5s..37.0s  : Drag 3.60 -> 0.331 GB/s across 2.188 GB/s red line at gentle 1.00x -> 1.03x (cx=0.50, cy=0.44)
+            #   37.0s..43.0s  : Auto-Bypass ON at full 1.00x (both green ON toggle & 34.2s->114.8ms uncropped!)
+            #   43.0s..49.06s : Switch to Qwen2.5-32B & sweep L1/L3 at full 1.00x showing honest +/- delta
             # =================================================================
+            act2_start_s = float(segs["act2_whatif_sandbox"]["act_start_s"])
             act2_len = f_act2_end - f_act1_end
-            print(f"[Act 2] Interactive What-If Sandbox & Exact 2.188 GB/s 2-Hop Flip (frames {f_act1_end}..{f_act2_end})")
+            print(f"[Act 2] Equal-Height Tab 02 Sandbox & Exact 2.188 GB/s Flip (frames {f_act1_end}..{f_act2_end})")
             page.evaluate("""() => {
+              document.body.style.paddingBottom = '360px';
               window.RadixPulseApp.setPlaying(false);
               window.RadixPulseApp.setTab('sandbox');
               window.RadixPulseApp.setSandbox({ model: 'qwen25_7b_bf16', l1Gib: 1.75, l3BwGbS: 3.60, toolWaitS: 2.5, autoBypassL3: false });
-              const y = Math.max(0, document.querySelector('#panel-sandbox').getBoundingClientRect().top + window.scrollY - 10);
+              const y = Math.max(0, document.querySelector('#panel-sandbox').getBoundingClientRect().top + window.scrollY - 8);
               window.scrollTo(0, y);
+            }""")
+            y_sb_base = page.evaluate("() => Math.max(0, document.querySelector('#panel-sandbox').getBoundingClientRect().top + window.scrollY - 12)")
+            page.evaluate("(y) => window.scrollTo(0, y)", y_sb_base)
+            sb_geom = page.evaluate("""() => {
+              const sl = document.querySelector('#sb-l3-slider').getBoundingClientRect();
+              const tg = document.querySelector('#sb-bypass-toggle').getBoundingClientRect();
+              return { slL: sl.left, slR: sl.right, slY: sl.top + sl.height / 2, tgX: tg.left + tg.width / 2, tgY: tg.top + tg.height / 2 };
             }""")
             act2_marks: set[str] = set()
             for i in range(act2_len):
-                frac = i / max(1, act2_len - 1)
-                if frac < 0.42:
-                    # Drag L3 BW smoothly from 3.60 -> 0.331 GB/s right across exact 2-hop 2.188 GB/s crossover!
-                    u = ease_in_out(frac / 0.42)
-                    bw = lerp(3.60, 0.331, ease_in_out(min(1.0, frac / 0.34)))
+                t_abs = act2_start_s + i / float(FPS)
+                if t_abs < 29.5:
+                    # 22.12s..29.5s: Full-width 1.00x shot with subtle 16px vertical settle so 0.0% frozen & zero clipping
+                    u = (t_abs - act2_start_s) / max(0.1, 29.5 - act2_start_s)
+                    dy = lerp(0.0, 14.0, ease_in_out(u))
+                    page.evaluate("(y) => window.scrollTo(0, y)", y_sb_base + dy)
+                    thumb_x = sb_geom["slL"] + ((3.60 - 0.20) / (8.00 - 0.20)) * (sb_geom["slR"] - sb_geom["slL"])
+                    cur_y = sb_geom["slY"] - dy
+                    if u > 0.65:
+                        cu = ease_in_out((u - 0.65) / 0.35)
+                        page.evaluate("([x, y]) => window.__setCursor(x, y, true, false)", [lerp(thumb_x + 90, thumb_x, cu), lerp(cur_y + 50, cur_y, cu)])
+                    elif u >= 0.32:
+                        cu0 = ease_in_out((u - 0.32) / 0.33)
+                        page.evaluate("([x, y]) => window.__setCursor(x, y, true, false)", [lerp(sb_geom["slR"] - 120, thumb_x + 90, cu0), lerp(cur_y + 90, cur_y + 50, cu0)])
+                    else:
+                        page.evaluate("() => window.__setCursor(0, 0, false, false)")
+                    emit_spotlight(0.50, 0.50, 1.00, "2.188 GB/s · 2-Hop 慢盘临界")
+                elif t_abs < 37.0:
+                    # 29.5s..37.0s: Drag 3.60 -> 0.331 GB/s across 2.188 GB/s red line with continuous gentle 1.00x -> 1.03x zoom (0.0% freeze!)
+                    span_u = (t_abs - 29.5) / 7.5
+                    drag_u = ease_in_out(min(1.0, (t_abs - 29.5) / 6.6))
+                    bw = lerp(3.60, 0.331, drag_u)
                     page.evaluate("(v) => window.RadixPulseApp.setSandbox({ l3BwGbS: v })", bw)
-                    emit_spotlight(0.50, lerp(0.49, 0.51, u), lerp(1.00, 1.07, u), "2.188 GB/s · 2-Hop 慢盘临界")
-                elif frac < 0.66:
-                    # Flip Auto-Bypass Slow L3 OFF -> ON right at frac=0.47 so viewers see 34.2 s -> 114.8 ms collapse!
-                    u = (frac - 0.42) / 0.24
-                    if frac >= 0.47 and "bypass_on" not in act2_marks:
-                        act2_marks.add("bypass_on")
-                        page.evaluate("() => window.RadixPulseApp.setSandbox({ autoBypassL3: true })")
-                    emit_spotlight(0.50, lerp(0.51, 0.52, u), lerp(1.07, 1.10, ease_in_out(u)), "2.188 GB/s · 2-Hop 慢盘临界")
+                    dy_drag = lerp(14.0, 20.0, ease_in_out(span_u))
+                    page.evaluate("(y) => window.scrollTo(0, y)", y_sb_base + dy_drag)
+                    thumb_x = sb_geom["slL"] + ((bw - 0.20) / (8.00 - 0.20)) * (sb_geom["slR"] - sb_geom["slL"])
+                    page.evaluate("([x, y, clk]) => window.__setCursor(x, y, true, clk)", [thumb_x, sb_geom["slY"] - dy_drag, drag_u < 0.99])
+                    zu = ease_in_out(span_u)
+                    emit_spotlight(0.50, lerp(0.50, 0.44, zu), lerp(1.00, 1.03, zu), "2.188 GB/s · 慢盘倒挂 3.8×")
+                elif t_abs < 43.0:
+                    # 37.0s..43.0s: Return cleanly to 1.00x and flip Auto-Bypass ON (both green ON toggle & right KPI collapse 100% uncropped!)
+                    zu_back = ease_in_out(min(1.0, (t_abs - 37.0) / 1.2))
+                    dy_hold = lerp(20.0, 44.0, ease_in_out((t_abs - 37.0) / 6.0))
+                    page.evaluate("(y) => window.scrollTo(0, y)", y_sb_base + dy_hold)
+                    if t_abs < 38.0:
+                        cu = ease_in_out((t_abs - 37.0) / 1.0)
+                        start_x = sb_geom["slL"] + ((0.331 - 0.20) / (8.00 - 0.20)) * (sb_geom["slR"] - sb_geom["slL"])
+                        page.evaluate("([x, y]) => window.__setCursor(x, y, true, false)", [lerp(start_x, sb_geom["tgX"], cu), lerp(sb_geom["slY"] - dy_hold, sb_geom["tgY"] - dy_hold, cu)])
+                    else:
+                        if "bypass_on" not in act2_marks:
+                            act2_marks.add("bypass_on")
+                            page.evaluate("() => window.RadixPulseApp.setSandbox({ autoBypassL3: true })")
+                        clicking = t_abs < 38.45
+                        page.evaluate("([x, y, clk]) => window.__setCursor(x, y, true, clk)", [sb_geom["tgX"], sb_geom["tgY"] - dy_hold, clicking])
+                    emit_spotlight(0.50, lerp(0.44, 0.50, zu_back), lerp(1.03, 1.00, zu_back), "自动旁路慢盘 · 34.2s → 114.8ms")
                 else:
-                    # Switch to Qwen2.5-32B, sweep L1 (4 -> 16 -> 8 GiB) & L3 BW (6 -> 8 GB/s) showing honest unclamped delta!
-                    u = (frac - 0.66) / 0.34
+                    # 43.0s..49.06s: Full 1.00x switching to Qwen2.5-32B & sweeping L1/L3 showing honest +/- delta
+                    page.evaluate("(y) => window.scrollTo(0, y)", y_sb_base + 14.0)
+                    u = (t_abs - 43.0) / max(0.1, float(segs["act2_whatif_sandbox"]["act_end_s"]) - 43.0)
                     if "m32b" not in act2_marks:
                         act2_marks.add("m32b")
-                        page.evaluate("() => window.RadixPulseApp.setSandbox({ model: 'qwen25_32b_bf16', l1Gib: 4.0, l3BwGbS: 6.0, toolWaitS: 2.5, autoBypassL3: false })")
+                        page.evaluate("() => { window.__setCursor(0, 0, false, false); window.RadixPulseApp.setSandbox({ model: 'qwen25_32b_bf16', l1Gib: 4.0, l3BwGbS: 6.0, toolWaitS: 2.5, autoBypassL3: false }); }")
                     l1_v = lerp(4.0, 16.0, ease_in_out(min(1.0, u / 0.55))) if u < 0.55 else lerp(16.0, 8.0, ease_in_out((u - 0.55) / 0.45))
                     bw_v = lerp(6.0, 8.0, ease_in_out(min(1.0, u / 0.55))) if u < 0.55 else lerp(8.0, 6.0, ease_in_out((u - 0.55) / 0.45))
                     page.evaluate("([l1, b]) => window.RadixPulseApp.setSandbox({ l1Gib: l1, l3BwGbS: b })", [l1_v, bw_v])
-                    emit_spotlight(0.50, lerp(0.52, 0.50, min(1.0, u * 2.0)), lerp(1.10, 1.02, min(1.0, u * 2.0)), "2.188 GB/s · 2-Hop 慢盘临界")
+                    emit_spotlight(0.50, 0.50, 1.00, "Qwen2.5-32B · 如实呈现正负变化")
 
             # =================================================================
-            # ACT 3: Tab 02 Real NVIDIA A100-40GB + vLLM 100% KV-Wall Eviction (full-width uncropped!)
+            # ACT 3 (49.06s..74.68s): Tab 01 Real NVIDIA A100-40GB + vLLM 100% KV-Wall Eviction Proof
+            #   49.06s..58.0s : Full 1.00x shot of #panel-realgpu
+            #   58.0s..74.68s : Frame strictly on TOP A100 4-card bar proof (cx=0.50, cy=0.33, zoom=1.04) — NEVER cy=0.56/1.16!
             # =================================================================
+            act3_start_s = float(segs["act3_real_a100_evict"]["act_start_s"])
             act3_len = f_act3_end - f_act2_end
             print(f"[Act 3] Real A100-40GB vLLM 100% KV-Wall Eviction Proof (frames {f_act2_end}..{f_act3_end})")
             page.evaluate("""() => {
+              window.__setCursor(0, 0, false, false);
               window.RadixPulseApp.setTab('realgpu');
-              const y = Math.max(0, document.querySelector('#panel-realgpu').getBoundingClientRect().top + window.scrollY - 12);
+              const y = Math.max(0, document.querySelector('#panel-realgpu').getBoundingClientRect().top + window.scrollY - 10);
               window.scrollTo(0, y);
             }""")
+            y_realgpu_base = page.evaluate("() => Math.max(0, document.querySelector('#panel-realgpu').getBoundingClientRect().top + window.scrollY - 10)")
             for i in range(act3_len):
-                frac = i / max(1, act3_len - 1)
-                if frac < 0.35:
-                    u = ease_in_out(frac / 0.35)
-                    emit_spotlight(0.50, lerp(0.46, 0.50, u), lerp(1.00, 1.09, u), "真机 A100 · vLLM 驱逐实测")
-                elif frac < 0.70:
-                    u = ease_in_out((frac - 0.35) / 0.35)
-                    emit_spotlight(0.50, lerp(0.50, 0.56, u), lerp(1.09, 1.16, u), "真机 A100 · vLLM 驱逐实测")
+                t_abs = act3_start_s + i / float(FPS)
+                if t_abs < 58.0:
+                    # Full 1.00x shot of #panel-realgpu with gentle 18px vertical glide so freezedetect stays 0.0%
+                    u = (t_abs - act3_start_s) / max(0.1, 58.0 - act3_start_s)
+                    page.evaluate("(y) => window.scrollTo(0, y)", y_realgpu_base + lerp(0.0, 16.0, ease_in_out(u)))
+                    emit_spotlight(0.50, 0.50, 1.00, "真机 A100 · vLLM 插件实测")
+                elif t_abs < 60.2:
+                    u = ease_in_out((t_abs - 58.0) / 2.2)
+                    page.evaluate("(y) => window.scrollTo(0, y)", y_realgpu_base + lerp(16.0, 22.0, u))
+                    emit_spotlight(0.50, lerp(0.50, 0.33, u), lerp(1.00, 1.04, u), "真机 A100 · 恢复步提速 -72.5%")
                 else:
-                    u = ease_in_out((frac - 0.70) / 0.30)
-                    emit_spotlight(0.50, lerp(0.56, 0.52, u), lerp(1.16, 1.08, u), "真机 A100 · vLLM 驱逐实测")
+                    # Hold strictly on TOP A100 4-card bar proof (cx=0.50, cy=0.33, zoom=1.04) with gentle vertical micro-glide
+                    u_hold = (t_abs - 60.2) / max(0.1, float(segs["act3_real_a100_evict"]["act_end_s"]) - 60.2)
+                    page.evaluate("(y) => window.scrollTo(0, y)", y_realgpu_base + lerp(22.0, 56.0, ease_in_out(u_hold)))
+                    emit_spotlight(0.50, 0.33, 1.04, "真机 A100 · 恢复步提速 -72.5%")
 
             # =================================================================
-            # ACT 4: 0.04 pp Calibration & Tab 04 Honest Cost Trade-Off Ledger (full-width uncropped!)
+            # ACT 4 (74.68s..97.70s): Strict zoom=1.00 (ZERO horizontal cropping!) vertical scroll ONLY
+            #   74.68s..85.5s : #gpu-cal-block (0.04 pp calibration KPIs + expanded 7-col Run A/B/C table)
+            #   85.5s..97.70s : #panel-ledger (Solved X -> Caused Y diverging bars + full table, 100% uncropped!)
             # =================================================================
+            act4_start_s = float(segs["act4_calibration_honesty"]["act_start_s"])
             act4_len = f_act4_end - f_act3_end
-            print(f"[Act 4] 0.04 pp Calibration & Solved X -> Caused Y Ledger (frames {f_act3_end}..{f_act4_end})")
-            y_cal = page.evaluate("() => Math.max(0, document.querySelector('#gpu-cal-block').getBoundingClientRect().top + window.scrollY - 22)")
-            y_wb = page.evaluate("() => Math.max(0, document.querySelector('#panel-realgpu').getBoundingClientRect().top + window.scrollY - 12)")
+            print(f"[Act 4] Strict 1.00x Calibration & Solved X -> Caused Y Ledger (frames {f_act3_end}..{f_act4_end})")
+            page.evaluate("""() => {
+              document.body.style.paddingBottom = '360px';
+              const det = document.querySelector('#gpu-cal-block details');
+              if (det) det.open = true;
+            }""")
+            y_cal = page.evaluate("() => Math.max(0, document.querySelector('#gpu-cal-block').getBoundingClientRect().top + window.scrollY - 24)")
+            y_act4_start = page.evaluate("() => window.scrollY")
             act4_switched = False
+            y_ledger_base = 0.0
             for i in range(act4_len):
-                frac = i / max(1, act4_len - 1)
-                if frac < 0.48:
-                    u = ease_in_out(frac / 0.48)
-                    page.evaluate("(y) => window.scrollTo(0, y)", lerp(y_wb, y_cal, min(1.0, u * 1.8)))
-                    emit_spotlight(0.50, lerp(0.48, 0.52, u), lerp(1.02, 1.12, u), "0.04 pp 校准 · 边界全透明")
+                t_abs = act4_start_s + i / float(FPS)
+                if t_abs < 85.5:
+                    u = (t_abs - act4_start_s) / max(0.1, 85.5 - act4_start_s)
+                    # Smooth continuous vertical scroll across #gpu-cal-block (strict zoom=1.00, 0.0% freeze!)
+                    if u < 0.22:
+                        scroll_y = lerp(y_act4_start, max(0.0, y_cal - 90.0), ease_in_out(u / 0.22))
+                    else:
+                        scroll_y = lerp(max(0.0, y_cal - 90.0), y_cal + 70.0, (u - 0.22) / 0.78)
+                    page.evaluate("(y) => window.scrollTo(0, y)", scroll_y)
+                    emit_spotlight(0.50, 0.50, 1.00, "0.04 pp 校准 · 真机相对加速对齐")
                 else:
                     if not act4_switched:
                         act4_switched = True
                         page.evaluate("""() => {
+                          const det = document.querySelector('#gpu-cal-block details');
+                          if (det) det.open = false;
                           window.RadixPulseApp.setTab('ledger');
                           window.RadixPulseApp.setLedgerSubtab('cost');
-                          const y = Math.max(0, document.querySelector('#panel-ledger').getBoundingClientRect().top + window.scrollY - 14);
+                          const y = Math.max(0, document.querySelector('#panel-ledger').getBoundingClientRect().top + window.scrollY - 90);
                           window.scrollTo(0, y);
                         }""")
-                    u = ease_in_out((frac - 0.48) / 0.52)
-                    emit_spotlight(0.50, lerp(0.46, 0.52, u), lerp(1.02, 1.10, u), "0.04 pp 校准 · 边界全透明")
+                        y_ledger_base = page.evaluate("() => Math.max(0, document.querySelector('#panel-ledger').getBoundingClientRect().top + window.scrollY - 90)")
+                    u2 = (t_abs - 85.5) / max(0.1, float(segs["act4_calibration_honesty"]["act_end_s"]) - 85.5)
+                    page.evaluate("(y) => window.scrollTo(0, y)", y_ledger_base + lerp(0.0, 165.0, u2))
+                    emit_spotlight(0.50, 0.50, 1.00, "诚实代价账本 · Solved X → Caused Y")
 
             # =================================================================
-            # ACT 5: Honest Archived Benchmark Summary Card (ZERO fake terminal!) -> Crossfade to Live Hero
+            # ACT 5 (97.70s..115.21s): Archived Benchmark Summary Card (1.00x, zero clipping!) -> Live Hero Outro (1.00x)
             # =================================================================
             act5_len = total_frames - f_act4_end
-            print(f"[Act 5] Archived Benchmark Summary Card & Live Outro (frames {f_act4_end}..{total_frames})")
+            print(f"[Act 5] Archived Benchmark Summary Card (1.00x) & Live Outro (frames {f_act4_end}..{total_frames})")
             sum_page = ctx.new_page()
             sum_page.set_content(make_act5_archived_summary_html(evict_data, cal_data, bench_data), wait_until="load")
 
             # Prep main page back on dramatic Hero Crisis Race for seamless outro crossfade
             page.evaluate("""() => {
+              document.body.style.paddingBottom = '';
               window.RadixPulseApp.setTab('realgpu');
               window.RadixPulseApp.resetSandboxA100();
               window.RadixPulseApp.setPlaying(true);
@@ -790,13 +878,13 @@ def main() -> int:
                     prog = i / max(1, card_cut - 1)
                     sum_page.evaluate("(p) => window.renderSummaryAt(p)", prog)
                     s_img = Image.open(io.BytesIO(sum_page.screenshot(type="png"))).convert("RGB")
-                    emit_spotlight(0.50, 0.50, lerp(1.00, 1.06, ease_in_out(prog)), "存档实测摘要 · SGLang T3.2 开源", raw_img=s_img)
+                    emit_spotlight(0.50, 0.50, 1.00, "存档实测摘要 · SGLang T3.2 开源", raw_img=s_img)
                 else:
                     page.evaluate("(dt) => window.RadixPulseApp.stepVisualClock(dt)", DT_MS)
                     h_img = grab_raw()
                     u_out = (i - card_cut) / max(1, act5_len - card_cut - 1)
                     hero_comp = compose_spotlight_frame(
-                        h_img, 0.50, 0.48, lerp(1.05, 1.00, ease_in_out(u_out)), "", (frame_counter[0] + 1) / max(1, total_frames)
+                        h_img, 0.50, 0.50, 1.00, "", (frame_counter[0] + 1) / max(1, total_frames)
                     )
                     card_alpha = ease_in_out(min(1.0, (i - card_cut) / 18.0))
                     hero_comp = overlay_outro_card(hero_comp, card_alpha)
@@ -804,7 +892,7 @@ def main() -> int:
                         alpha_x = (i - card_cut + 1) / float(xfade_len)
                         sum_page.evaluate("(p) => window.renderSummaryAt(p)", 1.0)
                         s_img = Image.open(io.BytesIO(sum_page.screenshot(type="png"))).convert("RGB")
-                        s_comp = compose_spotlight_frame(s_img, 0.50, 0.50, 1.06, "存档实测摘要 · SGLang T3.2 开源", (frame_counter[0] + 1) / max(1, total_frames))
+                        s_comp = compose_spotlight_frame(s_img, 0.50, 0.50, 1.00, "存档实测摘要 · SGLang T3.2 开源", (frame_counter[0] + 1) / max(1, total_frames))
                         blended = Image.blend(s_comp, hero_comp, alpha_x)
                         frame_counter[0] += 1
                         ff_proc.stdin.write(encode_jpeg_bytes(blended, quality=92))

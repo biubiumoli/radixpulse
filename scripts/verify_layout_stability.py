@@ -45,6 +45,7 @@ JITTER_SELECTORS = [
     ".viewport-header",
     ".vh-row-top",
     ".vh-right",
+    "#scenario-fingerprint-bar",
     "#causal-narrator-bar",
     "#evt-badge",
     "#evt-session",
@@ -184,8 +185,15 @@ def check_alignment_and_clipping(page: Page, vw: int) -> dict[str, Any]:
             maxEdgeErrorPx = Math.max(maxEdgeErrorPx, dL, dR);
           }
 
-          // Top & bottom column baseline alignment when Scope tab is visible on desktop (> 1120px)
+          // Top & bottom column baseline alignment on desktop (> 1120px)
           const baselineDiffs = {};
+          const sandboxVisible = document.querySelector('#panel-sandbox:not([hidden])');
+          if (vw > 1120 && sandboxVisible) {
+            const sbL = sandboxVisible.querySelector('.sandbox-grid .sandbox-controls').getBoundingClientRect();
+            const sbR = sandboxVisible.querySelector('.sandbox-grid .sandbox-output').getBoundingClientRect();
+            baselineDiffs.sandbox_top_diff = Number(Math.abs(sbL.top - sbR.top).toFixed(2));
+            baselineDiffs.sandbox_bottom_diff = Number(Math.abs(sbL.bottom - sbR.bottom).toFixed(2));
+          }
           const scopeVisible = document.querySelector('#panel-scope:not([hidden])');
           if (vw > 1120 && scopeVisible) {
             const b2L = scopeVisible.querySelector('.scope-grid .instrument-panel').getBoundingClientRect();
@@ -202,9 +210,9 @@ def check_alignment_and_clipping(page: Page, vw: int) -> dict[str, Any]:
           // Check clipping / horizontal overflow on visible text & UI containers
           const clipped = [];
           const checkSels = [
-            '.band-head', '.band-note', '.hero-kpi-card', '.vh-title', '#causal-narrator-bar', '#evt-badge', '#evt-session', '#replay-clock',
+            '.band-head', '.band-note', '.hero-kpi-card', '.vh-title', '#scenario-fingerprint-bar', '#causal-narrator-bar', '#evt-badge', '#evt-session', '#replay-clock',
             '.panel-head', '#evt-ttft', '#bar-step-text', '.mc-cell', '.mc-pol', '.mc-val', '.mc-sub',
-            '.lane-p95', '.lane-meta', '.top-bar', '.console-select', '.inversion-meter', '.sb-card', '.mech-card',
+            '.lane-p95', '.lane-meta', '.top-bar', '.console-select', '.inversion-meter', '.sb-card', '.sb-physics-footer', '.mech-card',
           ];
           const measureCanvas = document.createElement('canvas');
           const mCtx = measureCanvas.getContext('2d');
@@ -445,16 +453,45 @@ def verify_viewport(
             page.screenshot(path=str(p_gpu), full_page=False)
             shots["tab1_realgpu_mech"] = str(p_gpu)
 
-            # Tab 02: Interactive Physics Sandbox (Exact calibrated 3.8x slow-disk alert)
+            # Tab 02: Interactive Physics Sandbox (Exact calibrated 3.8x slow-disk alert + strict equal-height bottom!)
             page.evaluate(f"() => {{ window.RadixPulseApp.setTab('sandbox'); window.RadixPulseApp.resetSandboxA100(); window.scrollTo(0, {sb_y}); }}")
             time.sleep(0.12)
             p_sb = shot_dir / f"{prefix}_{label}_04_tab2_sandbox.png"
             page.screenshot(path=str(p_sb), full_page=False)
             shots["tab2_sandbox"] = str(p_sb)
+
+            # All 5 Workload Regimes at signature frames (proving unmistakable visual differentiation!)
+            for r_idx, reg_key in enumerate([
+                "multi_turn_tool_loop",
+                "fanout_subagent_tree",
+                "rag_shared_corpus",
+                "speculative_branch_prune",
+                "mixed_production_diurnal",
+            ], start=5):
+                page.evaluate(f"""() => {{
+                  window.RadixPulseApp.setPlaying(false);
+                  window.RadixPulseApp.setRegime('{reg_key}');
+                  for (let i = 0; i < 6; i++) window.RadixPulseApp.stepVisualClock(33.333);
+                  document.activeElement && document.activeElement.blur();
+                  window.scrollTo(0, 0);
+                }}""")
+                time.sleep(0.10)
+                p_reg = shot_dir / f"{prefix}_{label}_{r_idx:02d}_regime_{reg_key}.png"
+                page.screenshot(path=str(p_reg), full_page=False)
+                shots[f"regime_{reg_key}"] = str(p_reg)
         elif vw == 1280 and vh == 720:
             p_hero_720 = shot_dir / f"{prefix}_{label}_01_hero_fold.png"
             page.screenshot(path=str(p_hero_720), full_page=False)
             shots["hero_fold_1280x720"] = str(p_hero_720)
+            sb_y_720 = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('#panel-sandbox').getBoundingClientRect().top + window.scrollY - 12))")
+            page.evaluate("() => { window.RadixPulseApp.setTab('sandbox'); window.RadixPulseApp.resetSandboxA100(); }")
+            time.sleep(0.08)
+            sb_y_720 = page.evaluate("() => Math.max(0, Math.floor(document.querySelector('#panel-sandbox').getBoundingClientRect().top + window.scrollY - 8))")
+            page.evaluate(f"() => window.scrollTo(0, {sb_y_720})")
+            time.sleep(0.10)
+            p_sb_720 = shot_dir / f"{prefix}_{label}_02_tab2_sandbox.png"
+            page.screenshot(path=str(p_sb_720), full_page=False)
+            shots["tab2_sandbox_1280x720"] = str(p_sb_720)
         elif vw == 375:
             p_fold = shot_dir / f"{prefix}_{label}_01_mobile_fold.png"
             page.screenshot(path=str(p_fold), full_page=False)
@@ -546,8 +583,9 @@ def main() -> int:
                     if al["clippedCount"] > 0:
                         failures.append(f"[{label}/{tag}] clipped={al['clipped']}")
                     for bk, bv in al["baselineDiffs"].items():
-                        if bv > 1.0:
-                            failures.append(f"[{label}/{tag}] baseline {bk}={bv}px > 1.0px")
+                        limit_px = 2.0 if bk == "sandbox_bottom_diff" else 1.0
+                        if bv > limit_px:
+                            failures.append(f"[{label}/{tag}] baseline {bk}={bv}px > {limit_px}px")
 
                 print(
                     f"[{label}] landing_frame={res['landing_frame_idx']} frames={res['frames_sampled']} "

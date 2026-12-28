@@ -51,6 +51,8 @@
       sb_lbl_l1: "4. L1 GPU HBM KV 容量预算",
       sb_lbl_l3: "1. L3 持久层存储带宽（含临界红线）",
       sb_lbl_wait: "5. Agent 工具停顿时长（TOOL_WAIT）",
+      sb_pf_eq_lbl: "2-Hop 临界公式",
+      sb_pf_hw_lbl: "当前模型 KV 块",
       sb_bypass_title: "2. 自动旁路慢盘 L3（准入门：fetch > recompute）",
       sb_bypass_sub: "L3 慢于重算时自动禁用慢盘，退化为 HBM + PCIe DRAM + 按需重算。",
       sb_curve_title: "带宽-块延迟临界交点曲线（Recompute 虚线 vs L3 2-Hop 实线）",
@@ -204,6 +206,8 @@
       sb_lbl_l1: "4. L1 GPU HBM KV Capacity Budget",
       sb_lbl_l3: "1. L3 Persistent Storage BW (with Break-Even Pin)",
       sb_lbl_wait: "5. Agent Tool-Wait Duration (TOOL_WAIT)",
+      sb_pf_eq_lbl: "2-Hop Cutoff Eq.",
+      sb_pf_hw_lbl: "Active KV Block",
       sb_bypass_title: "2. Auto-Bypass Slow L3 (Gate: fetch > recompute)",
       sb_bypass_sub: "Automatically disables slow-SSD offload when L3 is slower than GPU recompute.",
       sb_curve_title: "Bandwidth vs Block-Latency Crossover Curve (Recompute Dashed vs L3 2-Hop Solid)",
@@ -445,6 +449,7 @@
 
   // Read-only last rendered telemetry diagnostics (for deterministic E2E Canvas assertions)
   const lastRenderStats = {
+    activeRegimeTopology: "mixed_production_diurnal",
     leftBranchCount: 0,
     rightBranchCount: 0,
     leftIdle: false,
@@ -817,11 +822,157 @@
   }
 
   /* --------------------------------------------------------------------------
-   * 60FPS HIDPI CANVAS RENDERER: DUAL RADIX-TREE + L1/L2/L3 FLUID CONDUITS
+  /* --------------------------------------------------------------------------
+   * 60FPS HIDPI CANVAS RENDERER: 5-REGIME DISTINCT TOPOLOGIES + FLUID CONDUITS
    * ------------------------------------------------------------------------ */
+  function drawPolylineBeads(ctx, samplePt, br, isPinned, isActive, isDimmed, segCount = 8) {
+    const totalSafe = Math.max(16, br.total || 64);
+    const l1Frac = Math.min(1, (br.l1 || 0) / totalSafe);
+    const l2Frac = Math.min(1 - l1Frac, (br.l2 || 0) / totalSafe);
+    const l3Frac = Math.min(1 - l1Frac - l2Frac, (br.l3 || 0) / totalSafe);
+
+    ctx.save();
+    if (isDimmed) ctx.globalAlpha = 0.30;
+    for (let s = 1; s <= segCount; s++) {
+      const u = s / segCount;
+      const pt = samplePt(u);
+      let beadColor = "#334155";
+      let glowColor = null;
+      if (u <= l1Frac) {
+        beadColor = isPinned ? "#10B981" : "#FF5A36";
+        glowColor = isPinned ? "rgba(16,185,129,0.45)" : "rgba(255,90,54,0.42)";
+      } else if (u <= l1Frac + l2Frac) {
+        beadColor = "#38BDF8";
+        glowColor = "rgba(56,189,248,0.38)";
+      } else if (u <= l1Frac + l2Frac + l3Frac) {
+        beadColor = "#F59E0B";
+        glowColor = "rgba(245,158,11,0.42)";
+      }
+
+      const pulse = isActive ? 0.55 + 0.45 * Math.sin(visualClockMs * 0.012 - s * 0.65) : 0.2;
+      const r = isActive ? 3.1 + pulse * 1.0 : 2.3;
+      if (glowColor && (isActive || s === segCount)) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r + 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = glowColor;
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = beadColor;
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawPauseClockRing(ctx, cx, cy, r, isChallenger, isPinned, phaseSeed = 0) {
+    const pulse = 0.5 + 0.5 * Math.sin(visualClockMs * 0.007 + phaseSeed);
+    const spin = (visualClockMs * 0.0032 + phaseSeed) % (Math.PI * 2);
+    ctx.save();
+    if (isChallenger && isPinned) {
+      // Glowing emerald Soft-Pin shield collar around paused node
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 4.5 + pulse * 1.6, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(52, 211, 153, 0.42)";
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      ctx.setLineDash([3.5, 2]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 1.5, spin, spin + Math.PI * 1.75);
+      ctx.strokeStyle = "#34D399";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(16, 185, 129, 0.24)";
+      ctx.fill();
+      ctx.strokeStyle = "#10B981";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+    } else {
+      // Pulsing amber/crimson TOOL_WAIT clock dial showing pause vulnerability
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 2.5 + pulse * 1.8, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(245, 158, 11, ${(0.12 + 0.14 * pulse).toFixed(2)})`;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(15, 20, 30, 0.88)";
+      ctx.fill();
+      ctx.strokeStyle = "#F59E0B";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Animated clock sweep arc
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 2.6, -Math.PI / 2, -Math.PI / 2 + spin);
+      ctx.strokeStyle = "#EF4444";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    // Clock hands inside dial
+    ctx.strokeStyle = isChallenger && isPinned ? "#6EE7B7" : "#FCD34D";
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx, cy - r * 0.48);
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(spin) * r * 0.44, cy + Math.sin(spin) * r * 0.44);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawScissorCutMarker(ctx, cx, cy, r = 6.5) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 3.0, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(16, 185, 129, 0.22)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = "#081713";
+    ctx.fill();
+    ctx.strokeStyle = "#34D399";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    // Crisp X scissor cut
+    const d = r * 0.48;
+    ctx.strokeStyle = "#6EE7B7";
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(cx - d, cy - d);
+    ctx.lineTo(cx + d, cy + d);
+    ctx.moveTo(cx + d, cy - d);
+    ctx.lineTo(cx - d, cy + d);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawTopologyTag(ctx, x, y, text, color) {
+    ctx.save();
+    ctx.font = "700 8.5px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+    const tw = ctx.measureText(text).width + 12;
+    ctx.fillStyle = "rgba(10, 14, 22, 0.88)";
+    ctx.fillRect(x, y, tw, 15);
+    ctx.strokeStyle = `${color}88`;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, tw - 1, 14);
+    ctx.fillStyle = color;
+    ctx.textAlign = "left";
+    ctx.fillText(text, x + 6, y + 10.5);
+    ctx.restore();
+  }
+
   function drawChamber(ctx, x, y, w, h, policyName, frame, bag, isChallenger) {
     const st = POLICY_STYLE[policyName] || { color: "#38BDF8", subtitle: "" };
     const accent = st.color;
+    const regime = state.regime;
+    lastRenderStats.activeRegimeTopology = regime;
 
     // Chamber backdrop + subtle technical grid
     ctx.save();
@@ -850,17 +1001,10 @@
     const isLeftCrisis = !isChallenger && ((p95Now !== null && p95Now > 500) || numOr(frame?.l3_stall_ms, 0) > 5);
     const hdrH = compact ? 44 : 50;
     const treeTop = y + hdrH + 4;
-    const treeH = h * (compact ? 0.42 : 0.48);
+    const tierZoneYPre = y + h * 0.65;
+    const treeH = Math.max(100, tierZoneYPre - treeTop - 4);
     const rootX = x + w * 0.5;
     const rootY = treeTop + (compact ? 16 : 22);
-
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.055)";
-    ctx.lineWidth = 1;
-    [0.34, 0.62, 0.9].forEach((rFrac) => {
-      ctx.beginPath();
-      ctx.arc(rootX, rootY, Math.min(w * 0.44, treeH * 0.9) * rFrac, 0.08 * Math.PI, 0.92 * Math.PI);
-      ctx.stroke();
-    });
 
     ctx.fillStyle = isLeftCrisis
       ? "rgba(239, 68, 68, 0.14)"
@@ -888,7 +1032,7 @@
     ctx.fillStyle = isLeftCrisis ? "#F87171" : "#7D8DA6";
     ctx.fillText(isLeftCrisis ? "L3 NVMe QUEUE BOTTLENECK" : st.subtitle, x + 14, y + 36);
 
-    // Live rolling HUD metrics (right aligned) — Hero 22px Bold P95 focal number!
+    // Live rolling HUD metrics (right aligned) — Hero 21px Bold P95 focal number!
     const p95Label = p95Now !== null ? `P95 ${fmtNum(p95Now, 1)} ms` : "P95 --";
     const l1PctText = isNum(frame?.running_l1_hit_rate) ? `${(frame.running_l1_hit_rate * 100).toFixed(1)}%` : "--";
     const l3CumText = fmtGib(frame?.cumulative_l3_read_gib, 2);
@@ -905,7 +1049,7 @@
     if (isChallenger) lastRenderStats.rightP95Text = p95Label;
     else lastRenderStats.leftP95Text = p95Label;
 
-    // ---------- UPPER ZONE: LIVE ANIMATED RADIX PREFIX TREE ----------
+    // ---------- UPPER ZONE: REGIME-DISTINCT ANIMATED TOPOLOGY ----------
     // P1-01 FIX: Never fabricate synthetic branches when frame.radix_branches is empty!
     const branches = Array.isArray(frame?.radix_branches) ? frame.radix_branches : [];
     const maxBr = Math.min(branches.length, compact ? 6 : 10);
@@ -917,110 +1061,813 @@
       lastRenderStats.leftIdle = maxBr === 0;
     }
 
-    const fanSpread = Math.min(w * 0.43, 245);
-    const branchLenMax = Math.max(46, treeH - (compact ? 42 : 72));
+    const leafLabels = [];
+    const padZoneX = compact ? 16 : 26;
 
     if (maxBr === 0) {
       ctx.font = "600 10.5px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
       ctx.fillStyle = "#64748B";
       ctx.textAlign = "center";
       ctx.fillText("IDLE · 0 ACTIVE BRANCHES", rootX, rootY + Math.min(68, treeH * 0.48));
-    }
+    } else if (regime === "multi_turn_tool_loop") {
+      // ------------------------------------------------------------------
+      // TOPOLOGY 1: DEEP PARALLEL TURN CHAINS + PULSING TOOL_WAIT RINGS + CYAN DMA PREFETCH
+      // ------------------------------------------------------------------
+      drawTopologyTag(ctx, x + 12, treeTop + 4, state.lang === "zh" ? "多轮等待链 · TOOL_WAIT" : "MULTI-TURN TOOL_WAIT CHAINS", "#38BDF8");
 
-    // Collect leaf labels and draw AFTER all branch curves/beads so text never gets crossed by lines
-    const leafLabels = [];
-
-    // Draw each real Radix branch
-    for (let i = 0; i < maxBr; i++) {
-      const br = branches[i];
-      const frac = maxBr === 1 ? 0.5 : i / (maxBr - 1);
-      const angle = (frac - 0.5) * 1.48; // graceful canopy spread
-      const totalSafe = Math.max(16, br.total || 64);
-      const lenRatio = Math.min(1.0, Math.max(0.48, totalSafe / 320));
-      const len = branchLenMax * lenRatio;
-
-      const endX = rootX + Math.sin(angle) * fanSpread * (0.58 + 0.42 * lenRatio);
-      const endY = rootY + Math.cos(angle * 0.65) * len + 16;
-      const ctrlX = rootX + Math.sin(angle) * fanSpread * 0.32;
-      const ctrlY = rootY + len * 0.42;
-
-      const l1Frac = Math.min(1, (br.l1 || 0) / totalSafe);
-      const l2Frac = Math.min(1 - l1Frac, (br.l2 || 0) / totalSafe);
-      const l3Frac = Math.min(1 - l1Frac - l2Frac, (br.l3 || 0) / totalSafe);
-      const isPinned = (br.pinned || 0) > 0;
-      const isActive = Boolean(br.active);
-      // Dim evicted/off-L1 branches on left crisis chamber to 0.28 opacity for immediate visual contrast!
-      const isEvictedBranch = isLeftCrisis && l1Frac < 0.2 && !isActive;
-
-      ctx.save();
-      if (isEvictedBranch) ctx.globalAlpha = 0.28;
-
-      // Base structural curve
+      const barY = treeTop + 30;
+      const laneLeft = x + padZoneX + 12;
+      const laneRight = x + w - padZoneX - 12;
+      // Horizontal shared system prefix rail across top
+      ctx.strokeStyle = isChallenger ? "rgba(16, 185, 129, 0.55)" : "rgba(56, 189, 248, 0.40)";
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.moveTo(rootX, rootY);
-      ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
-      ctx.strokeStyle = isActive ? "rgba(237, 242, 247, 0.42)" : "rgba(148, 163, 184, 0.16)";
-      ctx.lineWidth = isActive ? 2.4 : 1.3;
+      ctx.moveTo(laneLeft, barY);
+      ctx.lineTo(laneRight, barY);
       ctx.stroke();
 
-      // Sample segmented KV block beads along the Bézier curve (exact L1 / L2 / L3 tier color!)
-      const segCount = 9;
-      for (let s = 1; s <= segCount; s++) {
-        const u = s / segCount;
-        const inv = 1 - u;
-        const px = inv * inv * rootX + 2 * inv * u * ctrlX + u * u * endX;
-        const py = inv * inv * rootY + 2 * inv * u * ctrlY + u * u * endY;
+      ctx.font = "700 8.5px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+      ctx.fillStyle = "#94A3B8";
+      ctx.textAlign = "right";
+      ctx.fillText("SHARED SYS RAIL", laneRight, barY - 6);
 
-        let beadColor = "#334155";
-        let glowColor = null;
-        if (u <= l1Frac) {
-          beadColor = isPinned ? "#10B981" : "#FF5A36";
-          glowColor = isPinned ? "rgba(16,185,129,0.45)" : "rgba(255,90,54,0.42)";
-        } else if (u <= l1Frac + l2Frac) {
-          beadColor = "#38BDF8";
-          glowColor = "rgba(56,189,248,0.38)";
-        } else if (u <= l1Frac + l2Frac + l3Frac) {
-          beadColor = "#F59E0B";
-          glowColor = "rgba(245,158,11,0.42)";
-        }
+      const maxChainLen = Math.max(58, treeH - 64);
+      const dmaPulsePhase = (visualClockMs * 0.0018) % 1;
 
-        const pulse = isActive ? 0.55 + 0.45 * Math.sin(visualClockMs * 0.012 - s * 0.65) : 0.2;
-        const r = isActive ? 3.2 + pulse * 1.1 : 2.3;
+      for (let i = 0; i < maxBr; i++) {
+        const br = branches[i];
+        const frac = maxBr === 1 ? 0.5 : i / (maxBr - 1);
+        const lx = laneLeft + frac * (laneRight - laneLeft);
+        const totalSafe = Math.max(16, br.total || 64);
+        const isScan = (br.shared || 0) === 0;
+        const lenRatio = isScan ? 0.34 : Math.min(1.0, Math.max(0.54, totalSafe / 410));
+        const endY = barY + 18 + maxChainLen * lenRatio;
+        const isWait = br.phase === "TOOL_WAIT_RESUME" || (Boolean(br.active) && frame?.event_type === "TOOL_CALL_EMIT");
+        const isPinned = (br.pinned || 0) > 0;
+        const isActive = Boolean(br.active);
 
-        if (glowColor && (isActive || s === segCount)) {
-          ctx.beginPath();
-          ctx.arc(px, py, r + 3.2, 0, Math.PI * 2);
-          ctx.fillStyle = glowColor;
-          ctx.fill();
+        // Swimlane guide rail
+        ctx.save();
+        if (isScan) {
+          ctx.setLineDash([3, 3]);
+          ctx.strokeStyle = "rgba(100, 116, 139, 0.42)";
+          ctx.lineWidth = 1.2;
+        } else {
+          ctx.strokeStyle = isActive ? "rgba(248, 250, 252, 0.52)" : "rgba(148, 163, 184, 0.22)";
+          ctx.lineWidth = isActive ? 2.4 : 1.5;
         }
         ctx.beginPath();
-        ctx.arc(px, py, r, 0, Math.PI * 2);
-        ctx.fillStyle = beadColor;
+        ctx.moveTo(lx, barY);
+        ctx.lineTo(lx, endY);
+        ctx.stroke();
+        ctx.restore();
+
+        // Junction node on top rail
+        ctx.beginPath();
+        ctx.arc(lx, barY, isScan ? 2.2 : 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = isScan ? "#64748B" : (isChallenger ? "#34D399" : "#38BDF8");
         ctx.fill();
+
+        // Stepped turn beads along vertical lane
+        drawPolylineBeads(
+          ctx,
+          (u) => ({ x: lx, y: barY + (endY - barY) * u }),
+          br,
+          isPinned,
+          isActive,
+          isLeftCrisis && !isActive && (br.l1 || 0) / totalSafe < 0.35,
+          isScan ? 4 : 7
+        );
+
+        if (isWait) {
+          drawPauseClockRing(ctx, lx, endY, compact ? 7.5 : 9.5, isChallenger, isPinned, i * 1.1);
+          if (!isChallenger) {
+            // Left cabin: downward amber/red flush vector draining waiting session into L3
+            const dropY = endY + 13 + ((visualClockMs * 0.04 + i * 17) % Math.max(14, tierZoneYPre - endY - 18));
+            ctx.save();
+            ctx.setLineDash([2.5, 2.5]);
+            ctx.strokeStyle = "rgba(245, 158, 11, 0.62)";
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(lx, endY + 11);
+            ctx.lineTo(lx, tierZoneYPre - 4);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = "#F59E0B";
+            ctx.beginPath();
+            ctx.moveTo(lx, dropY + 5);
+            ctx.lineTo(lx - 3.5, dropY - 1);
+            ctx.lineTo(lx + 3.5, dropY - 1);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          } else if ((br.l2 || 0) > 0 || numOr(frame?.prefetch_blocks, 0) > 0 || isActive) {
+            // Right cabin: cyan upward DMA Prefetch pulse chevrons shooting from L2 up into L1
+            const pfY = tierZoneYPre - 6 - ((dmaPulsePhase + i * 0.23) % 1) * Math.max(24, tierZoneYPre - endY - 14);
+            ctx.save();
+            ctx.strokeStyle = "#38BDF8";
+            ctx.lineWidth = 1.6;
+            for (let k = 0; k < 2; k++) {
+              const cy = pfY + k * 6;
+              if (cy > endY + 12 && cy < tierZoneYPre - 4) {
+                ctx.beginPath();
+                ctx.moveTo(lx - 4, cy + 3);
+                ctx.lineTo(lx, cy - 2);
+                ctx.lineTo(lx + 4, cy + 3);
+                ctx.stroke();
+              }
+            }
+            ctx.restore();
+          }
+        }
+
+        if (!compact && (isActive || (w >= 460 && !isScan && i % 2 === 0))) {
+          const shortId = br.id.length > 11 ? `${br.id.slice(0, 10)}…` : br.id;
+          leafLabels.push({ endX: lx, endY: endY + (isWait ? 9 : 4), isActive, isPinned, shortId, idx: i });
+        }
       }
+    } else if (regime === "fanout_subagent_tree") {
+      // ------------------------------------------------------------------
+      // TOPOLOGY 2: THICK ILLUMINATED 1->N SHARED PARENT TRUNKS + CHILD BURST
+      // ------------------------------------------------------------------
+      drawTopologyTag(ctx, x + 12, treeTop + 4, state.lang === "zh" ? "1→N 共享父主干扇出树" : "1→N SHARED PARENT FANOUT TREE", "#F59E0B");
+
+      const parentGroups = new Map();
+      const bgSingles = [];
+      for (let i = 0; i < maxBr; i++) {
+        const br = branches[i];
+        if (br.parent && br.parent !== "ROOT") {
+          if (!parentGroups.has(br.parent)) parentGroups.set(br.parent, []);
+          parentGroups.get(br.parent).push(br);
+        } else {
+          bgSingles.push(br);
+        }
+      }
+
+      const groups = Array.from(parentGroups.entries());
+      const topHubY = treeTop + 26;
+      const juncY = treeTop + Math.min(82, treeH * 0.48);
+      const childEndY = Math.min(tierZoneYPre - 24, treeTop + treeH - 22);
+
+      // Draw isolated short background single-turn queries in side margins
+      bgSingles.forEach((br, idx) => {
+        const onLeft = idx % 2 === 0;
+        const bx = onLeft ? x + 22 + Math.floor(idx / 2) * 14 : x + w - 22 - Math.floor(idx / 2) * 14;
+        ctx.save();
+        ctx.setLineDash([2, 2]);
+        ctx.strokeStyle = "rgba(100, 116, 139, 0.45)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(bx, topHubY + 6);
+        ctx.lineTo(bx, topHubY + 34);
+        ctx.stroke();
+        ctx.fillStyle = "#64748B";
+        ctx.beginPath();
+        ctx.arc(bx, topHubY + 34, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+
+      const grpCount = Math.max(1, groups.length);
+      const usableW = w - (compact ? 64 : 112);
+      const startX = x + (w - usableW) / 2;
+
+      groups.forEach(([parentId, children], gi) => {
+        const gx = grpCount === 1 ? rootX : startX + ((gi + 0.5) / grpCount) * usableW;
+        const anyPinned = children.some((c) => (c.pinned || 0) > 0);
+        const anyL2L3 = children.some((c) => (c.l2 || 0) > 0 || (c.l3 || 0) > 0);
+        const trunkEvicted = !isChallenger && (isLeftCrisis || anyL2L3);
+        const pulse = 0.5 + 0.5 * Math.sin(visualClockMs * 0.008 + gi);
+
+        // Connect root bar to parent trunk
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(rootX, topHubY);
+        ctx.lineTo(gx, topHubY + 6);
+        ctx.stroke();
+
+        // Thick Illuminated Shared Parent Trunk
+        if (isChallenger) {
+          // Glowing emerald shield collar locking the thick parent trunk!
+          ctx.save();
+          ctx.fillStyle = "rgba(16, 185, 129, 0.20)";
+          ctx.strokeStyle = anyPinned ? "#34D399" : "rgba(52, 211, 153, 0.65)";
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(gx - 9, topHubY + 8, 18, juncY - topHubY - 12);
+          ctx.strokeRect(gx - 9, topHubY + 8, 18, juncY - topHubY - 12);
+          ctx.strokeStyle = "#10B981";
+          ctx.lineWidth = 7;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(gx, topHubY + 10);
+          ctx.lineTo(gx, juncY);
+          ctx.stroke();
+          ctx.strokeStyle = "#6EE7B7";
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(gx, topHubY + 10);
+          ctx.lineTo(gx, juncY);
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          // Left cabin: fractured red/gray warning pulse along evicted parent trunk!
+          ctx.save();
+          ctx.strokeStyle = trunkEvicted
+            ? `rgba(239, 68, 68, ${(0.55 + 0.38 * pulse).toFixed(2)})`
+            : "rgba(56, 189, 248, 0.65)";
+          ctx.lineWidth = 7.5;
+          if (trunkEvicted) ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.moveTo(gx, topHubY + 10);
+          ctx.lineTo(gx, juncY);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Fanout Junction Hub (1->N)
+        ctx.beginPath();
+        ctx.arc(gx, juncY, 9.5 + pulse * 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = isChallenger ? "rgba(16, 185, 129, 0.26)" : (trunkEvicted ? "rgba(239, 68, 68, 0.28)" : "rgba(56, 189, 248, 0.22)");
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(gx, juncY, 6.5, 0, Math.PI * 2);
+        ctx.fillStyle = isChallenger ? "#10B981" : (trunkEvicted ? "#EF4444" : "#38BDF8");
+        ctx.fill();
+        ctx.strokeStyle = "#0B0E14";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Clean offset pill for 1->N fanout badge so thick trunk never crosses text
+        const fanLbl = `1→${children.length}`;
+        ctx.font = "700 8.5px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+        const flw = ctx.measureText(fanLbl).width + 8;
+        const flx = gx + 12;
+        const fly = juncY - 7;
+        ctx.fillStyle = "rgba(9, 13, 21, 0.90)";
+        ctx.fillRect(flx, fly, flw, 14);
+        ctx.strokeStyle = isChallenger ? "rgba(52, 211, 153, 0.6)" : (trunkEvicted ? "rgba(248, 113, 113, 0.65)" : "rgba(56, 189, 248, 0.5)");
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(flx + 0.5, fly + 0.5, flw - 1, 13);
+        ctx.fillStyle = isChallenger ? "#6EE7B7" : (trunkEvicted ? "#FCA5A5" : "#BAE6FD");
+        ctx.textAlign = "left";
+        ctx.fillText(fanLbl, flx + 4, fly + 10);
+
+        // Wide burst of parallel child rays radiating from Junction Hub
+        const spreadW = Math.min(usableW / grpCount - 14, 150);
+        children.forEach((ch, ci) => {
+          const cf = children.length === 1 ? 0.5 : ci / (children.length - 1);
+          const cxEnd = gx + (cf - 0.5) * spreadW;
+          const cyEnd = childEndY - Math.abs(cf - 0.5) * 10;
+          const isAct = Boolean(ch.active);
+          const isPin = (ch.pinned || 0) > 0;
+
+          ctx.save();
+          if (trunkEvicted && !isAct) ctx.globalAlpha = 0.45;
+          ctx.beginPath();
+          ctx.moveTo(gx, juncY);
+          ctx.quadraticCurveTo(gx + (cxEnd - gx) * 0.42, juncY + (cyEnd - juncY) * 0.3, cxEnd, cyEnd);
+          ctx.strokeStyle = isChallenger
+            ? (isAct ? "#6EE7B7" : "rgba(52, 211, 153, 0.52)")
+            : (trunkEvicted ? "rgba(239, 68, 68, 0.48)" : "rgba(148, 163, 184, 0.35)");
+          ctx.lineWidth = isAct ? 2.4 : 1.5;
+          if (trunkEvicted && !isAct) ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.restore();
+
+          drawPolylineBeads(
+            ctx,
+            (u) => {
+              const inv = 1 - u;
+              const ctrlX = gx + (cxEnd - gx) * 0.42;
+              const ctrlY = juncY + (cyEnd - juncY) * 0.3;
+              return {
+                x: inv * inv * gx + 2 * inv * u * ctrlX + u * u * cxEnd,
+                y: inv * inv * juncY + 2 * inv * u * ctrlY + u * u * cyEnd,
+              };
+            },
+            ch,
+            isPin || isChallenger,
+            isAct,
+            trunkEvicted && !isAct,
+            5
+          );
+
+          if (!compact && (isAct || ci === 0)) {
+            const shortId = ch.id.replace("_child_", ":c").slice(0, 12);
+            leafLabels.push({ endX: cxEnd, endY: cyEnd + 4, isActive: isAct, isPinned: isPin, shortId, idx: gi * 10 + ci });
+          }
+        });
+      });
+
+      // Fallback if a frame has only ROOT parent branches
+      if (groups.length === 0) {
+        bgSingles.forEach((br, idx) => {
+          const frac = bgSingles.length === 1 ? 0.5 : idx / (bgSingles.length - 1);
+          const lx = x + 44 + frac * (w - 88);
+          drawPolylineBeads(ctx, (u) => ({ x: lx, y: topHubY + u * 70 }), br, (br.pinned || 0) > 0, Boolean(br.active), false, 5);
+        });
+      }
+
+      // Root node
+      ctx.beginPath();
+      ctx.arc(rootX, topHubY, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = "#EDF2F7";
+      ctx.fill();
+      ctx.strokeStyle = "#F59E0B";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    } else if (regime === "rag_shared_corpus") {
+      // ------------------------------------------------------------------
+      // TOPOLOGY 3: DENSE GLOWING SHARED CORPUS HUB + OUTER COLD-TAIL DASHED ARCS
+      // ------------------------------------------------------------------
+      drawTopologyTag(ctx, x + 12, treeTop + 4, state.lang === "zh" ? "中心共享语料核 + 外围冷尾" : "SHARED CORPUS HUB + COLD-TAIL HALO", "#A78BFA");
+
+      const hubX = rootX;
+      const hubY = treeTop + Math.min(90, treeH * 0.50);
+      const coreR = compact ? 28 : 38;
+      const outerRx = Math.min(w * 0.41, 224);
+      const outerRy = Math.min(treeH * 0.44, 66);
+      const l1Rate = numOr(frame?.running_l1_hit_rate, 0.35);
+      const pulse = 0.5 + 0.5 * Math.sin(visualClockMs * 0.006);
+
+      // Outer Cold-Tail orbit ring (dashed cool slate/amber showing cold single-hop tail perimeter!)
+      ctx.save();
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.ellipse(hubX, hubY, outerRx, outerRy, 0, 0, Math.PI * 2);
+      ctx.stroke();
       ctx.restore();
 
-      // Pinned shield halo around leaf tip
-      if (isPinned) {
-        const shieldR = 8 + 1.5 * Math.sin(visualClockMs * 0.008 + i);
+      // Central Shared Corpus Hub glow (much hotter & denser on right PhaseGuard cabin!)
+      const coreIntensity = isChallenger ? 0.34 : 0.14;
+      const coreGrad = ctx.createRadialGradient(hubX, hubY, 4, hubX, hubY, coreR + 18);
+      coreGrad.addColorStop(0, isChallenger ? `rgba(16, 185, 129, ${(coreIntensity + 0.08 * pulse).toFixed(2)})` : `rgba(255, 90, 54, ${coreIntensity.toFixed(2)})`);
+      coreGrad.addColorStop(0.65, isChallenger ? "rgba(255, 90, 54, 0.18)" : "rgba(56, 189, 248, 0.08)");
+      coreGrad.addColorStop(1, "rgba(11, 14, 20, 0)");
+      ctx.fillStyle = coreGrad;
+      ctx.beginPath();
+      ctx.arc(hubX, hubY, coreR + 18, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Draw concentric Corpus Hub rings + real L1 retention arc gauge
+      ctx.beginPath();
+      ctx.arc(hubX, hubY, coreR, 0, Math.PI * 2);
+      ctx.fillStyle = isChallenger ? "rgba(16, 185, 129, 0.10)" : "rgba(15, 23, 42, 0.72)";
+      ctx.fill();
+      ctx.strokeStyle = isChallenger ? "#34D399" : "rgba(148, 163, 184, 0.38)";
+      ctx.lineWidth = isChallenger ? 2.0 : 1.2;
+      if (!isChallenger) {
         ctx.save();
-        ctx.setLineDash([3, 2]);
-        ctx.beginPath();
-        ctx.arc(endX, endY, shieldR, 0, Math.PI * 2);
-        ctx.strokeStyle = "#34D399";
-        ctx.lineWidth = 1.4;
+        ctx.setLineDash([6, 4]);
         ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.stroke();
+      }
+
+      // Live L1 fill arc hugging the corpus hub perimeter
+      ctx.beginPath();
+      ctx.arc(hubX, hubY, coreR + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, Math.max(0.05, l1Rate)));
+      ctx.strokeStyle = isChallenger ? "#FF5A36" : "#F59E0B";
+      ctx.lineWidth = 3.0;
+      ctx.stroke();
+
+      // Plot each real branch: shared corpus petals anchored IN the hub vs cold-tail single-hop outer dashed arcs!
+      for (let i = 0; i < maxBr; i++) {
+        const br = branches[i];
+        const totalSafe = Math.max(16, br.total || 64);
+        const sharedRatio = Math.min(1, (br.shared || 0) / totalSafe);
+        const isColdTail = sharedRatio < 0.08;
+        const isPinned = (br.pinned || 0) > 0;
+        const isActive = Boolean(br.active);
+        const theta = (i / Math.max(1, maxBr)) * Math.PI * 2 - Math.PI * 0.42;
+
+        if (isColdTail) {
+          // Scattered outer cold-tail single-hop short dashed arc (NEVER touching central hub!)
+          const a0 = theta - 0.24;
+          const a1 = theta + 0.24;
+          ctx.save();
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = isActive ? "#FCD34D" : "rgba(245, 158, 11, 0.68)";
+          ctx.lineWidth = isActive ? 2.4 : 1.7;
+          ctx.beginPath();
+          ctx.ellipse(hubX, hubY, outerRx, outerRy, 0, a0, a1);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const ox = hubX + Math.cos(theta) * outerRx;
+          const oy = hubY + Math.sin(theta) * outerRy;
+          ctx.beginPath();
+          ctx.arc(ox, oy, 4.0, 0, Math.PI * 2);
+          ctx.fillStyle = "#F59E0B";
+          ctx.fill();
+          ctx.restore();
+
+          if (!compact) {
+            leafLabels.push({ endX: ox, endY: oy + 6, isActive, isPinned: false, shortId: `COLD·${br.id.slice(-3)}`, idx: i });
+          }
+        } else {
+          // Shared corpus spoke: inner hot core segment + short outer cold query tail
+          const innerX = hubX + Math.cos(theta) * (coreR * 0.92);
+          const innerY = hubY + Math.sin(theta) * (coreR * 0.92);
+          const tipScale = 0.62 + 0.34 * (1 - sharedRatio);
+          const ox = hubX + Math.cos(theta) * outerRx * tipScale;
+          const oy = hubY + Math.sin(theta) * outerRy * tipScale;
+
+          // Hot shared core spoke
+          ctx.beginPath();
+          ctx.moveTo(hubX, hubY);
+          ctx.lineTo(innerX, innerY);
+          ctx.strokeStyle = isPinned ? "#34D399" : ((br.l1 || 0) >= (br.shared || 0) ? "#FF5A36" : "#38BDF8");
+          ctx.lineWidth = isActive ? 3.2 : 2.2;
+          ctx.stroke();
+
+          // Outer query tail (dashed cool slate/amber)
+          ctx.save();
+          ctx.setLineDash([3.5, 3]);
+          ctx.strokeStyle = (br.l2 || 0) > 0 ? "rgba(56, 189, 248, 0.65)" : "rgba(148, 163, 184, 0.42)";
+          ctx.lineWidth = isActive ? 2.0 : 1.2;
+          ctx.beginPath();
+          ctx.moveTo(innerX, innerY);
+          ctx.lineTo(ox, oy);
+          ctx.stroke();
+          ctx.restore();
+
+          drawPolylineBeads(
+            ctx,
+            (u) => ({ x: hubX + (ox - hubX) * u, y: hubY + (oy - hubY) * u }),
+            br,
+            isPinned,
+            isActive,
+            false,
+            5
+          );
+
+          if (!compact && (isActive || i % 3 === 0)) {
+            leafLabels.push({ endX: ox, endY: oy + 5, isActive, isPinned, shortId: br.id.slice(0, 10), idx: i });
+          }
+        }
+      }
+
+      // Center Core label capsule
+      ctx.fillStyle = "rgba(11, 14, 20, 0.90)";
+      ctx.beginPath();
+      ctx.arc(hubX, hubY, compact ? 15 : 19, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = isChallenger ? "#34D399" : "#94A3B8";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.font = "700 8px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+      ctx.fillStyle = isChallenger ? "#6EE7B7" : "#CBD5E1";
+      ctx.textAlign = "center";
+      ctx.fillText("CORPUS", hubX, hubY - 1);
+      ctx.fillStyle = "#F8FAFC";
+      ctx.fillText(`${(l1Rate * 100).toFixed(0)}%`, hubX, hubY + 9);
+
+      if (!compact) {
+        ctx.font = "600 8px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+        ctx.fillStyle = "#FCD34D";
+        ctx.textAlign = "right";
+        ctx.fillText(state.lang === "zh" ? "外环: 20% 冷尾 (~304ms P95)" : "OUTER: 20% COLD TAIL (~304ms P95)", x + w - 12, treeTop + 14);
+      }
+    } else if (regime === "speculative_branch_prune") {
+      // ------------------------------------------------------------------
+      // TOPOLOGY 4: FORKING ToT SPECULATIVE CLUSTERS — ZOMBIE CLOG (LEFT) vs SCISSOR-CUT SHED (RIGHT)
+      // ------------------------------------------------------------------
+      drawTopologyTag(ctx, x + 12, treeTop + 4, state.lang === "zh" ? "ToT 投机簇 · 死分支 vs 剪枝直收" : "ToT CLUSTERS · ZOMBIE CLOG vs PRUNE SHED", "#10B981");
+
+      const shedBoxW = isChallenger ? (compact ? 54 : 74) : 0;
+      const shedBoxX = x + w - shedBoxW - 10;
+      const shedBoxY = treeTop + 34;
+      const shedBoxH = Math.min(82, treeH - 58);
+
+      // Right cabin SHED disposal badge
+      if (isChallenger) {
+        const shedPulse = numOr(frame?.shed_blocks, 0) > 0 ? 1.0 : 0.35 + 0.25 * Math.sin(visualClockMs * 0.007);
+        ctx.save();
+        ctx.fillStyle = `rgba(16, 185, 129, ${(0.08 + 0.14 * shedPulse).toFixed(2)})`;
+        ctx.fillRect(shedBoxX, shedBoxY, shedBoxW, shedBoxH);
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = "#34D399";
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(shedBoxX + 0.5, shedBoxY + 0.5, shedBoxW - 1, shedBoxH - 1);
+        ctx.setLineDash([]);
+
+        ctx.font = "700 9px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+        ctx.fillStyle = "#6EE7B7";
+        ctx.textAlign = "center";
+        ctx.fillText("✂ SHED", shedBoxX + shedBoxW / 2, shedBoxY + 20);
+        ctx.font = "700 12px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+        ctx.fillStyle = "#EDF2F7";
+        ctx.fillText(`${fmtNum(frame?.cumulative_shed_gib, 1)}G`, shedBoxX + shedBoxW / 2, shedBoxY + 40);
+        ctx.font = "600 8px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
+        ctx.fillStyle = "#34D399";
+        ctx.fillText(state.lang === "zh" ? "直收释放" : "DISPOSAL", shedBoxX + shedBoxW / 2, shedBoxY + 58);
         ctx.restore();
       }
 
-      if (!compact && (isActive || (w >= 460 && i % 2 === 0))) {
-        const shortId = br.id.length > 13 ? `${br.id.slice(0, 12)}…` : br.id;
-        leafLabels.push({ endX, endY, isActive, isPinned, shortId, idx: i });
+      // Group real branches by ToT cluster prefix before ":"
+      const clusters = new Map();
+      for (let i = 0; i < maxBr; i++) {
+        const br = branches[i];
+        const key = br.id.includes(":") ? br.id.split(":")[0] : (br.shared > 0 ? br.id : "__bg__");
+        if (!clusters.has(key)) clusters.set(key, []);
+        clusters.get(key).push(br);
       }
+
+      const totEntries = Array.from(clusters.entries()).filter(([k]) => k !== "__bg__");
+      const clusterList = totEntries.length > 0 ? totEntries : Array.from(clusters.entries());
+      const cCount = Math.max(1, clusterList.length);
+      const areaLeft = x + 22;
+      const areaRight = isChallenger ? shedBoxX - 14 : x + w - 22;
+      const areaW = Math.max(120, areaRight - areaLeft);
+      const stemTopY = treeTop + 26;
+      const forkY = treeTop + 58;
+      const tipY = Math.min(tierZoneYPre - 26, treeTop + treeH - 22);
+      const shedFlyPhase = (visualClockMs * 0.0016) % 1;
+
+      clusterList.forEach(([cid, members], ci) => {
+        const cx = areaLeft + ((ci + 0.5) / cCount) * areaW;
+
+        // Top stem + diamond ToT fork node
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.34)";
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(cx, stemTopY);
+        ctx.lineTo(cx, forkY);
+        ctx.stroke();
+
+        // Diamond fork glyph
+        ctx.beginPath();
+        ctx.moveTo(cx, forkY - 6);
+        ctx.lineTo(cx + 6, forkY);
+        ctx.lineTo(cx, forkY + 6);
+        ctx.lineTo(cx - 6, forkY);
+        ctx.closePath();
+        ctx.fillStyle = isChallenger ? "#10B981" : "#64748B";
+        ctx.fill();
+        ctx.strokeStyle = "#EDF2F7";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        const spread = Math.min(areaW / cCount - 10, 96);
+        members.forEach((br, mi) => {
+          const mf = members.length === 1 ? 0.5 : mi / (members.length - 1);
+          const bx = cx + (mf - 0.5) * spread;
+          const by = tipY;
+          const isAct = Boolean(br.active);
+          const isSynth = br.phase === "SYNTHESIS";
+          const isPruneCandidate = !isAct && !isSynth && (
+            br.phase === "SPECULATIVE_BRANCH" ||
+            (br.l2 || 0) > 0 ||
+            frame?.event_type === "BRANCH_PRUNED" ||
+            mi > 0
+          );
+
+          if (!isChallenger && isPruneCandidate) {
+            // Left cabin: dead/pruned branch turns into gray/crimson ZOMBIE block pile clogging memory!
+            ctx.save();
+            ctx.strokeStyle = "rgba(239, 68, 68, 0.55)";
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.moveTo(cx, forkY + 5);
+            ctx.lineTo(bx, by - 14);
+            ctx.stroke();
+
+            // Stacked zombie memory blocks clogging the canopy
+            for (let z = 0; z < 3; z++) {
+              const zw = 18;
+              const zh = 8;
+              const zx = bx - zw / 2 + (z % 2 === 0 ? -1 : 1);
+              const zy = by - 18 + z * 9;
+              ctx.fillStyle = z === 0 ? "rgba(239, 68, 68, 0.42)" : "rgba(100, 116, 139, 0.58)";
+              ctx.fillRect(zx, zy, zw, zh);
+              ctx.strokeStyle = z === 0 ? "#F87171" : "#94A3B8";
+              ctx.lineWidth = 0.9;
+              ctx.strokeRect(zx + 0.5, zy + 0.5, zw - 1, zh - 1);
+            }
+            ctx.restore();
+          } else if (isChallenger && isPruneCandidate) {
+            // Right cabin: scissor/X cut marker + dissolving emerald shed particles flying straight to SHED badge!
+            const cutX = cx + (bx - cx) * 0.48;
+            const cutY = forkY + (by - forkY) * 0.42;
+            ctx.save();
+            ctx.setLineDash([3, 3]);
+            ctx.strokeStyle = "rgba(52, 211, 153, 0.52)";
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(cx, forkY + 5);
+            ctx.lineTo(cutX, cutY);
+            ctx.stroke();
+            ctx.restore();
+
+            drawScissorCutMarker(ctx, cutX, cutY, compact ? 5.2 : 6.2);
+
+            // Dissolving emerald shed stream flying from cut marker -> SHED disposal badge
+            const dstX = shedBoxX + 4;
+            const dstY = shedBoxY + shedBoxH * 0.5;
+            ctx.save();
+            ctx.setLineDash([2, 4]);
+            ctx.strokeStyle = "rgba(52, 211, 153, 0.34)";
+            ctx.lineWidth = 1.0;
+            ctx.beginPath();
+            ctx.moveTo(cutX, cutY);
+            ctx.quadraticCurveTo((cutX + dstX) * 0.55, Math.min(cutY, dstY) - 18, dstX, dstY);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            for (let p = 0; p < 2; p++) {
+              const u = (shedFlyPhase + p * 0.5 + (ci * 0.17 + mi * 0.11)) % 1;
+              const inv = 1 - u;
+              const qx = (cutX + dstX) * 0.55;
+              const qy = Math.min(cutY, dstY) - 18;
+              const px = inv * inv * cutX + 2 * inv * u * qx + u * u * dstX;
+              const py = inv * inv * cutY + 2 * inv * u * qy + u * u * dstY;
+              ctx.beginPath();
+              ctx.arc(px, py, 2.8 * (1 - u * 0.35), 0, Math.PI * 2);
+              ctx.fillStyle = "#34D399";
+              ctx.globalAlpha = Math.sin(u * Math.PI);
+              ctx.fill();
+            }
+            ctx.restore();
+          } else {
+            // Surviving winner / synthesis branch
+            ctx.beginPath();
+            ctx.moveTo(cx, forkY + 5);
+            ctx.lineTo(bx, by);
+            ctx.strokeStyle = isAct ? "#FF7A5C" : "rgba(237, 242, 247, 0.42)";
+            ctx.lineWidth = isAct ? 2.5 : 1.7;
+            ctx.stroke();
+
+            drawPolylineBeads(
+              ctx,
+              (u) => ({ x: cx + (bx - cx) * u, y: forkY + 5 + (by - forkY - 5) * u }),
+              br,
+              (br.pinned || 0) > 0,
+              isAct,
+              false,
+              5
+            );
+          }
+
+          if (!compact && (isAct || mi === 0)) {
+            leafLabels.push({ endX: bx, endY: by + 6, isActive: isAct, isPinned: (br.pinned || 0) > 0, shortId: br.id.slice(0, 11), idx: ci * 5 + mi });
+          }
+        });
+      });
+
+      if (!isChallenger && !compact) {
+        drawTopologyTag(ctx, x + w - 112, treeTop + 4, state.lang === "zh" ? "死分支堆叠阻塞" : "ZOMBIE BLOCK CLOG", "#F87171");
+      }
+    } else {
+      // ------------------------------------------------------------------
+      // TOPOLOGY 5 (mixed_production_diurnal): DIURNAL TIDAL WAVE BACKDROP + HYBRID MULTI-WORKLOAD TOPOLOGY
+      // ------------------------------------------------------------------
+      drawTopologyTag(ctx, x + 12, treeTop + 4, state.lang === "zh" ? "混合潮汐波 · 三机制协同" : "DIURNAL TIDAL WAVE · TRIAD", "#FF5A36");
+
+      // Animated live Diurnal Tidal Burst Wave across upper chamber
+      const waveBaseY = treeTop + treeH * 0.62;
+      const tideAmp = 14 + Math.min(18, (numOr(frame?.l1_used_gib, 4) / 8.0) * 14 + (isLeftCrisis ? 7 : 0));
+      const wavePhase = visualClockMs * 0.0024;
+      ctx.save();
+      const waveGrad = ctx.createLinearGradient(x, treeTop + 20, x, tierZoneYPre);
+      waveGrad.addColorStop(0, isLeftCrisis ? "rgba(239, 68, 68, 0.14)" : isChallenger ? "rgba(16, 185, 129, 0.11)" : "rgba(56, 189, 248, 0.10)");
+      waveGrad.addColorStop(1, "rgba(11, 14, 20, 0)");
+      ctx.fillStyle = waveGrad;
+      ctx.beginPath();
+      ctx.moveTo(x, tierZoneYPre);
+      for (let s = 0; s <= 36; s++) {
+        const u = s / 36;
+        const wx = x + u * w;
+        const wy = waveBaseY - Math.sin(u * Math.PI * 2.2 + wavePhase) * tideAmp - Math.cos(u * Math.PI * 4.0 - wavePhase * 0.7) * (tideAmp * 0.35);
+        ctx.lineTo(wx, wy);
+      }
+      ctx.lineTo(x + w, tierZoneYPre);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp tidal crest line + cool gray background sweep wave
+      ctx.strokeStyle = isLeftCrisis ? "rgba(248, 113, 113, 0.34)" : isChallenger ? "rgba(52, 211, 153, 0.32)" : "rgba(56, 189, 248, 0.28)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let s = 0; s <= 36; s++) {
+        const u = s / 36;
+        const wx = x + u * w;
+        const wy = waveBaseY - Math.sin(u * Math.PI * 2.2 + wavePhase) * tideAmp - Math.cos(u * Math.PI * 4.0 - wavePhase * 0.7) * (tideAmp * 0.35);
+        if (s === 0) ctx.moveTo(wx, wy);
+        else ctx.lineTo(wx, wy);
+      }
+      ctx.stroke();
+
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      for (let s = 0; s <= 28; s++) {
+        const u = s / 28;
+        const wx = x + u * w;
+        const wy = waveBaseY + 14 + Math.sin(u * Math.PI * 3.0 - wavePhase * 1.3) * 8;
+        if (s === 0) ctx.moveTo(wx, wy);
+        else ctx.lineTo(wx, wy);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      const fanSpread = Math.min(w * 0.43, 245);
+      const branchLenMax = Math.max(46, treeH - (compact ? 42 : 70));
+
+      for (let i = 0; i < maxBr; i++) {
+        const br = branches[i];
+        const frac = maxBr === 1 ? 0.5 : i / (maxBr - 1);
+        const angle = (frac - 0.5) * 1.48;
+        const totalSafe = Math.max(16, br.total || 64);
+        const lenRatio = Math.min(1.0, Math.max(0.46, totalSafe / 320));
+        const len = branchLenMax * lenRatio;
+
+        const endX = rootX + Math.sin(angle) * fanSpread * (0.58 + 0.42 * lenRatio);
+        const endY = rootY + Math.cos(angle * 0.65) * len + 16;
+        const ctrlX = rootX + Math.sin(angle) * fanSpread * 0.32;
+        const ctrlY = rootY + len * 0.42;
+
+        const isPinned = (br.pinned || 0) > 0;
+        const isActive = Boolean(br.active);
+        const isColdScan = (br.shared || 0) === 0;
+        const isWait = br.phase === "TOOL_WAIT_RESUME";
+        const isSubTree = br.parent && br.parent !== "ROOT";
+        const isTotFork = br.phase === "SPECULATIVE_BRANCH" || br.id.includes(":b");
+        const isEvictedBranch = isLeftCrisis && ((br.l1 || 0) / totalSafe) < 0.2 && !isActive;
+
+        ctx.save();
+        if (isEvictedBranch) ctx.globalAlpha = 0.28;
+        if (isColdScan) ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(rootX, rootY);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
+        ctx.strokeStyle = isColdScan
+          ? "rgba(100, 116, 139, 0.48)"
+          : isSubTree
+            ? (isChallenger ? "rgba(52, 211, 153, 0.68)" : "rgba(245, 158, 11, 0.52)")
+            : (isActive ? "rgba(237, 242, 247, 0.48)" : "rgba(148, 163, 184, 0.18)");
+        ctx.lineWidth = isSubTree ? 3.4 : (isActive ? 2.4 : 1.3);
+        ctx.stroke();
+        ctx.restore();
+
+        drawPolylineBeads(
+          ctx,
+          (u) => {
+            const inv = 1 - u;
+            return {
+              x: inv * inv * rootX + 2 * inv * u * ctrlX + u * u * endX,
+              y: inv * inv * rootY + 2 * inv * u * ctrlY + u * u * endY,
+            };
+          },
+          br,
+          isPinned,
+          isActive,
+          isEvictedBranch,
+          8
+        );
+
+        // Hybrid inline cues: paused ring for SWE, cut marker for pruned ToT, shield collar for pinned
+        if (isWait) {
+          drawPauseClockRing(ctx, endX, endY, 7.5, isChallenger, isPinned, i);
+        } else if (isTotFork && isChallenger && !isActive && numOr(frame?.cumulative_shed_gib, 0) > 0) {
+          drawScissorCutMarker(ctx, (ctrlX + endX) * 0.5, (ctrlY + endY) * 0.5, 4.8);
+        } else if (isPinned) {
+          const shieldR = 8 + 1.5 * Math.sin(visualClockMs * 0.008 + i);
+          ctx.save();
+          ctx.setLineDash([3, 2]);
+          ctx.beginPath();
+          ctx.arc(endX, endY, shieldR, 0, Math.PI * 2);
+          ctx.strokeStyle = "#34D399";
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (!compact && (isActive || (w >= 460 && i % 2 === 0))) {
+          const shortId = br.id.length > 13 ? `${br.id.slice(0, 12)}…` : br.id;
+          leafLabels.push({ endX, endY, isActive, isPinned, shortId, idx: i });
+        }
+      }
+
+      // Glowing SYS ROOT hub for mixed diurnal
+      const rootPulse = 0.5 + 0.5 * Math.sin(visualClockMs * 0.007);
+      ctx.beginPath();
+      ctx.arc(rootX, rootY, 12 + rootPulse * 3.0, 0, Math.PI * 2);
+      ctx.fillStyle = isChallenger ? "rgba(255, 90, 54, 0.16)" : "rgba(56, 189, 248, 0.14)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(rootX, rootY, 7.0, 0, Math.PI * 2);
+      ctx.fillStyle = "#EDF2F7";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = accent;
+      ctx.stroke();
     }
 
     // Draw staggered high-contrast leaf badges cleanly in clear zone BELOW canopy tips (zero edge collision!)
-    const tierZoneYPre = y + h * 0.65;
     const maxBadgeBottomY = tierZoneYPre - 4;
     const maxCanopyTipY = leafLabels.reduce((acc, lb) => Math.max(acc, lb.endY + (lb.isPinned ? 10 : 6)), rootY + 34);
     const clearLabelFloorY = Math.min(maxBadgeBottomY - 17, maxCanopyTipY + 4);
@@ -1036,10 +1883,11 @@
       const maxCenterX = x + w - 8 - bw / 2;
       const bxCenter = Math.max(minCenterX, Math.min(maxCenterX, lb.endX));
       const baseTop = Math.max(lb.endY + (lb.isPinned ? 12 : 9), clearLabelFloorY - 2);
-      const yOffsets = [0, -17, 16, -34];
+      const yOffsets = regime === "mixed_production_diurnal" ? [0, 16, -18] : [0, -17, 16, -34];
       let chosenTop = null;
       for (const dy of yOffsets) {
-        const top = Math.min(maxBadgeBottomY - bh, Math.max(rootY + 26, baseTop + dy));
+        const minTopFloor = regime === "mixed_production_diurnal" ? Math.max(rootY + 64, clearLabelFloorY - 14) : rootY + 26;
+        const top = Math.min(maxBadgeBottomY - bh, Math.max(minTopFloor, baseTop + dy));
         const rect = { x0: bxCenter - bw / 2, x1: bxCenter + bw / 2, y0: top, y1: top + bh };
         const hits = placedLeafRects.some((r) => !(rect.x1 < r.x0 - 4 || rect.x0 > r.x1 + 4 || rect.y1 < r.y0 - 3 || rect.y0 > r.y1 + 3));
         if (!hits) {
@@ -1059,26 +1907,6 @@
       ctx.textAlign = "center";
       ctx.fillText(lb.shortId, bxCenter, chosenTop + 10.5);
     }
-
-    // Glowing SYS ROOT hub
-    const rootPulse = 0.5 + 0.5 * Math.sin(visualClockMs * 0.007);
-    ctx.beginPath();
-    ctx.arc(rootX, rootY, 13 + rootPulse * 3.5, 0, Math.PI * 2);
-    ctx.fillStyle = isChallenger ? "rgba(255, 90, 54, 0.16)" : "rgba(56, 189, 248, 0.14)";
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(rootX, rootY, 7.5, 0, Math.PI * 2);
-    ctx.fillStyle = "#EDF2F7";
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = accent;
-    ctx.stroke();
-
-    ctx.font = "700 9px 'JetBrains Mono', 'SF Mono', Menlo, monospace";
-    ctx.fillStyle = "#CBD5E1";
-    ctx.textAlign = "center";
-    ctx.fillText("RADIX ROOT · SHARED SYS PREFIX", rootX, rootY - 12);
 
     // ---------- LOWER ZONE: 3-TIER MEMORY FLUID TANKS & BUS CONDUITS ----------
     const tierZoneY = y + h * 0.65;
@@ -1421,14 +2249,15 @@
       let cy;
       if (c.slot === "l3") {
         bx = x + w - tw - 14;
-        cy = tankY - 22;
+        cy = y + 86 + rightStack * 22;
+        rightStack += 1;
       } else if (c.slot === "left") {
         bx = x + 14;
-        cy = y + 60 + leftStack * 24;
+        cy = y + 86 + leftStack * 22;
         leftStack += 1;
       } else {
         bx = x + w - tw - 14;
-        cy = y + 60 + rightStack * 24;
+        cy = y + 86 + rightStack * 22;
         rightStack += 1;
       }
 
@@ -2517,10 +3346,12 @@
     const primFrames = snap.timelines[state.primaryPolicy];
     if (!Array.isArray(baseFrames) || !Array.isArray(primFrames) || primFrames.length < 10) return 0;
     const n = primFrames.length;
-    const lo = Math.floor(n * 0.30);
-    const hi = Math.floor(n * 0.85);
-    let bestIdx = Math.floor(n * 0.58);
+    const reg = state.regime;
+    const lo = Math.floor(n * (reg === "rag_shared_corpus" ? 0.50 : 0.40));
+    const hi = Math.min(n - 1, Math.floor(n * 0.96));
+    let bestIdx = Math.floor(n * 0.72);
     let bestScore = -1;
+
     for (let i = lo; i <= hi; i++) {
       const bf = baseFrames[i];
       const pf = primFrames[i];
@@ -2528,11 +3359,36 @@
       const pp = getFiniteRunningP95(pf);
       if (bp === null || pp === null) continue;
       const gap = Math.max(0, bp - pp);
-      const l3StallBonus = numOr(bf.l3_stall_ms, 0) > 10 ? 500 : 0;
-      const l3GapBonus = Math.max(0, numOr(bf.cumulative_l3_read_gib, 0) - numOr(pf.cumulative_l3_read_gib, 0)) * 45;
-      const activeTreeBonus = (Array.isArray(pf.radix_branches) && pf.radix_branches.length >= 2) ? 200 : 0;
-      const pinBonus = numOr(pf.l1_pinned_gib, 0) > 0.25 ? 180 : 0;
-      const score = gap + l3StallBonus + l3GapBonus + activeTreeBonus + pinBonus;
+      const l3Stall = numOr(bf.l3_stall_ms, 0);
+      const l3Gap = Math.max(0, numOr(bf.cumulative_l3_read_gib, 0) - numOr(pf.cumulative_l3_read_gib, 0));
+      const l1GapPp = (numOr(pf.running_l1_hit_rate, 0) - numOr(bf.running_l1_hit_rate, 0)) * 100;
+      const pinGib = numOr(pf.l1_pinned_gib, 0);
+      const shedBlk = numOr(pf.shed_blocks, 0);
+      const pfBlk = numOr(pf.prefetch_blocks, 0);
+      const brs = Array.isArray(pf.radix_branches) ? pf.radix_branches : [];
+      const activeTreeBonus = brs.length >= 4 ? 220 : 0;
+
+      let score = 0;
+      if (reg === "multi_turn_tool_loop") {
+        const waitCnt = brs.filter((b) => b.phase === "TOOL_WAIT_RESUME").length;
+        score = gap + l3Stall * 0.35 + l3Gap * 35 + waitCnt * 220 + pinGib * 240 + pfBlk * 8 + activeTreeBonus;
+      } else if (reg === "fanout_subagent_tree") {
+        const nonRootCnt = brs.filter((b) => b.parent && b.parent !== "ROOT").length;
+        score = gap + l3Stall * 0.25 + nonRootCnt * 360 + pinGib * 220 + l3Gap * 90 + activeTreeBonus;
+      } else if (reg === "rag_shared_corpus") {
+        const hubCnt = brs.filter((b) => (b.shared || 0) >= 64).length;
+        const coldCnt = brs.filter((b) => (b.shared || 0) === 0).length;
+        score = l1GapPp * 180 + l3Gap * 160 + hubCnt * 65 + coldCnt * 190 + pinGib * 85 + activeTreeBonus;
+      } else if (reg === "speculative_branch_prune") {
+        const isPruneEvt = pf.event_type === "BRANCH_PRUNED" ? 1800 : 0;
+        const specCnt = brs.filter((b) => b.phase === "SPECULATIVE_BRANCH" || (b.id || "").includes(":b")).length;
+        score = isPruneEvt + shedBlk * 30 + gap + l3Gap * 75 + specCnt * 140 + activeTreeBonus;
+      } else {
+        const l3StallBonus = l3Stall > 10 ? 500 : 0;
+        const pinBonus = pinGib > 0.25 ? 180 : 0;
+        score = gap + l3StallBonus + l3Gap * 45 + activeTreeBonus + pinBonus;
+      }
+
       if (score > bestScore) {
         bestScore = score;
         bestIdx = i;
@@ -2821,20 +3677,134 @@
     syncRegimeScrollHints();
   }
 
-  function renderHeroKpis() {
-    const mixRl = getAblationRow("mixed_production_diurnal", "RadixLRU");
-    const mixPg = getAblationRow("mixed_production_diurnal", "PhaseGuard-KV");
-    const mtRl = getAblationRow("multi_turn_tool_loop", "RadixLRU");
-    const mtPg = getAblationRow("multi_turn_tool_loop", "PhaseGuard-KV");
+  function renderScenarioFingerprint() {
+    const bar = $("scenario-fingerprint-bar");
+    const badgeEl = $("sfp-badge");
+    const sumEl = $("sfp-summary");
+    if (!bar || !badgeEl || !sumEl) return;
 
-    if (mixRl && mixPg && $("hk1-val")) {
-      const mixDrop = ((mixRl.ttft_p95_ms - mixPg.ttft_p95_ms) / mixRl.ttft_p95_ms) * 100;
-      const mtDrop = (mtRl && mtPg) ? ((mtRl.ttft_p95_ms - mtPg.ttft_p95_ms) / mtRl.ttft_p95_ms) * 100 : null;
-      $("hk1-val").textContent = `-${mixDrop.toFixed(1)}%`;
-      $("hk1-sub").textContent = state.lang === "zh"
-        ? `8 GiB 潮汐墙 ${Math.round(mixRl.ttft_p95_ms)}→${Math.round(mixPg.ttft_p95_ms)}ms · 多轮 ${mtDrop !== null ? "-" + mtDrop.toFixed(1) + "%" : "--"}`
-        : `8G wall ${Math.round(mixRl.ttft_p95_ms)}->${Math.round(mixPg.ttft_p95_ms)}ms · multi-turn ${mtDrop !== null ? "-" + mtDrop.toFixed(1) + "%" : "--"}`;
+    const rl = getAblationRow(state.regime, "RadixLRU");
+    const pg = getAblationRow(state.regime, "PhaseGuard-KV");
+    const l1GainPp = rl && pg ? (pg.l1_hit_rate - rl.l1_hit_rate) * 100 : 0;
+    const zh = state.lang === "zh";
+
+    const specs = {
+      multi_turn_tool_loop: {
+        accent: "#38BDF8",
+        bg: "rgba(56, 189, 248, 0.18)",
+        fg: "#7DD3FC",
+        badge: zh ? "TOOL_WAIT 循环" : "TOOL_WAIT LOOP",
+        pain: zh ? "多轮等待热前缀被冲入慢盘" : "Paused tool loops washed into L3",
+        mech: zh
+          ? `λ_L1 软锁护盾 + 异步预取 DMA ${fmtNum(pg?.prefetch_gib, 1)} GiB`
+          : `λ_L1 Pin Shield + ${fmtNum(pg?.prefetch_gib, 1)} GiB DMA Prefetch`,
+      },
+      fanout_subagent_tree: {
+        accent: "#F59E0B",
+        bg: "rgba(245, 158, 11, 0.18)",
+        fg: "#FCD34D",
+        badge: zh ? "1→N 扇出树" : "1→N FANOUT TREE",
+        pain: zh ? "父主干误逐引发子 Agent 级联重算" : "Evicted parent trunk cascades child misses",
+        mech: zh
+          ? `主干热度锁盾护住 1→N 树 · L3 ${fmtNum(rl?.l3_read_gib, 2)}→${fmtNum(pg?.l3_read_gib, 2)} GiB`
+          : `Parent Trunk Heat Shield · L3 ${fmtNum(rl?.l3_read_gib, 2)}→${fmtNum(pg?.l3_read_gib, 2)} GiB`,
+      },
+      rag_shared_corpus: {
+        accent: "#A78BFA",
+        bg: "rgba(167, 139, 250, 0.18)",
+        fg: "#DDD6FE",
+        badge: zh ? "RAG 共享核" : "RAG CORPUS HUB",
+        pain: zh ? "冷尾主导 P95（双舱 ~304 vs 308 ms）" : "Cold tail sets shared P95 (~304 vs 308 ms)",
+        mech: zh
+          ? `Ghost 抗扫描守住公共语料核 · L1 +${l1GainPp.toFixed(1)} pp`
+          : `Ghost Guard Locks Corpus Hub · L1 +${l1GainPp.toFixed(1)} pp`,
+      },
+      speculative_branch_prune: {
+        accent: "#10B981",
+        bg: "rgba(16, 185, 129, 0.18)",
+        fg: "#6EE7B7",
+        badge: zh ? "ToT 剪枝直收" : "ToT PRUNE SHED",
+        pain: zh
+          ? `死分支占坑挤爆 L3（${fmtNum(rl?.l3_read_gib, 2)} GiB）`
+          : `Dead ToT branches clog L3 (${fmtNum(rl?.l3_read_gib, 2)} GiB)`,
+        mech: zh
+          ? `剪枝直收 ${fmtNum(pg?.shed_gib, 2)} GiB · L3 清零`
+          : `Direct Prune Shed ${fmtNum(pg?.shed_gib, 2)} GiB · L3→0`,
+      },
+      mixed_production_diurnal: {
+        accent: "#FF5A36",
+        bg: "rgba(255, 90, 54, 0.18)",
+        fg: "#FF8A70",
+        badge: zh ? "混合潮汐波" : "DIURNAL MIX",
+        pain: zh ? "8 GiB 潮汐波峰 + 18% 冷扫描击穿显存墙" : "Diurnal burst + 18% cold scan breaks 8G wall",
+        mech: zh
+          ? `软锁 + 剪枝直收 ${fmtNum(pg?.shed_gib, 2)}G + 预取 ${fmtNum(pg?.prefetch_gib, 2)}G 三机制协同`
+          : `Pin + ${fmtNum(pg?.shed_gib, 2)}G Shed + ${fmtNum(pg?.prefetch_gib, 2)}G Prefetch Triad`,
+      },
+    };
+
+    const s = specs[state.regime] || specs.mixed_production_diurnal;
+    bar.style.setProperty("--sfp-accent", s.accent);
+    bar.style.setProperty("--sfp-badge-bg", s.bg);
+    bar.style.setProperty("--sfp-badge-fg", s.fg);
+    badgeEl.textContent = s.badge;
+    const kPain = zh ? "[核心痛点]" : "[Pain]";
+    const kMech = zh ? "[主攻机制]" : "[Mechanism]";
+    sumEl.innerHTML = `<strong class="sfp-k sfp-k-pain">${kPain}</strong>${s.pain}<span class="sfp-arrow" aria-hidden="true">→</span><strong class="sfp-k sfp-k-mech">${kMech}</strong><span class="sfp-val-mech">${s.mech}</span>`;
+  }
+
+  function renderHeroKpis() {
+    const rl = getAblationRow(state.regime, "RadixLRU");
+    const pg = getAblationRow(state.regime, "PhaseGuard-KV");
+    const card1 = $("hero-kpi-card-primary");
+    const lbl1 = $("hk1-label");
+    const val1 = $("hk1-val");
+    const sub1 = $("hk1-sub");
+
+    if (rl && pg && val1 && sub1) {
+      const p95Drop = rl.ttft_p95_ms > 0 ? ((rl.ttft_p95_ms - pg.ttft_p95_ms) / rl.ttft_p95_ms) * 100 : 0;
+      const l1GainPp = (pg.l1_hit_rate - rl.l1_hit_rate) * 100;
+      const rlP95Rnd = Math.round(rl.ttft_p95_ms);
+      const pgP95Rnd = Math.round(pg.ttft_p95_ms);
+      const zh = state.lang === "zh";
+      const isRag = state.regime === "rag_shared_corpus";
+
+      if (card1) card1.classList.toggle("is-l1-focus", isRag);
+
+      if (state.regime === "multi_turn_tool_loop") {
+        if (lbl1) lbl1.textContent = zh ? "多轮工具循环 · P95 尾延迟降幅" : "Multi-Turn Tool Loop · P95 Drop";
+        val1.textContent = `-${p95Drop.toFixed(1)}%`;
+        sub1.textContent = zh
+          ? `多轮工具循环 · P95 ${rlP95Rnd}→${pgP95Rnd}ms · 预取 DMA ${pg.prefetch_gib.toFixed(1)} GiB`
+          : `Multi-Turn · P95 ${rlP95Rnd}→${pgP95Rnd}ms · Prefetch DMA ${pg.prefetch_gib.toFixed(1)} GiB`;
+      } else if (state.regime === "fanout_subagent_tree") {
+        if (lbl1) lbl1.textContent = zh ? "子 Agent 扇出树 · P95 尾延迟降幅" : "Fanout Subagent Tree · P95 Drop";
+        val1.textContent = `-${p95Drop.toFixed(1)}%`;
+        sub1.textContent = zh
+          ? `子 Agent 扇出树 · P95 ${rlP95Rnd}→${pgP95Rnd}ms · L3 ${rl.l3_read_gib.toFixed(2)}→${pg.l3_read_gib.toFixed(2)} GiB`
+          : `Fanout Tree · P95 ${rlP95Rnd}→${pgP95Rnd}ms · L3 ${rl.l3_read_gib.toFixed(2)}→${pg.l3_read_gib.toFixed(2)} GiB`;
+      } else if (isRag) {
+        if (lbl1) lbl1.textContent = zh ? "RAG 共享语料 · L1 热点命中提升" : "RAG Shared Corpus · L1 Hit Lift";
+        val1.textContent = `+${l1GainPp.toFixed(1)} pp`;
+        sub1.textContent = zh
+          ? `RAG 共享语料 · L1 ${(rl.l1_hit_rate * 100).toFixed(1)}→${(pg.l1_hit_rate * 100).toFixed(1)}% · 冷尾对照 P95 -${p95Drop.toFixed(1)}%`
+          : `RAG Corpus · L1 ${(rl.l1_hit_rate * 100).toFixed(1)}→${(pg.l1_hit_rate * 100).toFixed(1)}% · Cold-Tail P95 -${p95Drop.toFixed(1)}%`;
+      } else if (state.regime === "speculative_branch_prune") {
+        if (lbl1) lbl1.textContent = zh ? "投机分支剪枝 · P95 尾延迟降幅" : "Speculative Prune · P95 Drop";
+        val1.textContent = `-${p95Drop.toFixed(1)}%`;
+        sub1.textContent = zh
+          ? `投机分支剪枝 · 剪枝直收 ${pg.shed_gib.toFixed(2)} GiB · L3 ${rl.l3_read_gib.toFixed(2)}→${pg.l3_read_gib.toFixed(2)}G`
+          : `Speculative Prune · Shed ${pg.shed_gib.toFixed(2)} GiB · L3 ${rl.l3_read_gib.toFixed(2)}→${pg.l3_read_gib.toFixed(2)}G`;
+      } else {
+        if (lbl1) lbl1.textContent = zh ? "生产混合潮汐 · P95 尾延迟降幅" : "Mixed Production Diurnal · P95 Drop";
+        val1.textContent = `-${p95Drop.toFixed(1)}%`;
+        sub1.textContent = zh
+          ? `生产混合潮汐 · 8 GiB 潮汐墙 ${rlP95Rnd}→${pgP95Rnd}ms · 三机制协同`
+          : `Mixed Diurnal · 8 GiB Wall ${rlP95Rnd}→${pgP95Rnd}ms · 3-Mechanism Sync`;
+      }
     }
+
+    renderScenarioFingerprint();
 
     if ($("hk2-val")) {
       const evAgg = realGpuEvictData?.aggregate;
@@ -3063,6 +4033,14 @@
     $("sb-l1-val").textContent = `${sb.l1Gib.toFixed(2)} GiB (${l1Tokens.toLocaleString()} tok · ${l1Blocks.toLocaleString()} blk)`;
     $("sb-l3-val").textContent = `${l3Disp} GB/s`;
     $("sb-wait-val").textContent = `${sb.toolWaitS.toFixed(1)} s`;
+
+    if ($("sb-pf-eq")) {
+      $("sb-pf-eq").textContent = `B* = (blk_B / 1e9 × 1000) / (t_recomp − t_L3_ov − t_L2) = ${breakStr}`;
+    }
+    if ($("sb-pf-hw")) {
+      const blkSizeLabel = blkKib >= 1024 ? `${(blkKib / 1024).toFixed(2)} MiB` : `${blkKib.toFixed(0)} KiB`;
+      $("sb-pf-hw").textContent = `${m.name} · ${m.blockTokens}-tok = ${blkSizeLabel} · PCIe ${m.pcieGbS.toFixed(2)} GB/s · t_L3_ov ${l3OvMs.toFixed(2)} ms`;
+    }
 
     // Break-even pin positioning along [0.20, 8.00] GB/s slider (clamped safely on 375px mobile too!)
     const rawPinPct = Number.isFinite(breakevenGbS) ? ((breakevenGbS - 0.20) / (8.00 - 0.20)) * 100 : 94;
@@ -4232,8 +5210,9 @@
     }
     stopGuidedStory({ silent: true });
     state.regime = regimeName;
-    state.frameIndex = 0;
-    state.frameFloat = 0;
+    const sigIdx = findCrisisStartFrame();
+    state.frameIndex = sigIdx;
+    state.frameFloat = sigIdx;
     state.selectedParetoPolicy = null;
     resetFxLastFrames();
     renderRegimeTabs();

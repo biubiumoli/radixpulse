@@ -437,10 +437,42 @@ def verify_url(url: str, out_dir: pathlib.Path, prefix: str, fps_seconds: float)
             f"RP-P1-01 fail: positive regression must use warn/fail color class, got {regress_cls!r}"
         )
 
-        # Reset back to measured A100 state
+        # Reset back to measured A100 state & assert Tab 02 strict equal-height alignment (<= 2px!)
         page.locator("#btn-sb-reset-a100").click()
         time.sleep(0.08)
         assert "meter-danger" in (page.locator("#sb-meter-card").get_attribute("class") or ""), "Reset to A100 did not restore initial red L3 inversion state"
+        sb_align = page.evaluate(
+            """() => {
+              const l = document.querySelector('#panel-sandbox .sandbox-controls').getBoundingClientRect();
+              const r = document.querySelector('#panel-sandbox .sandbox-output').getBoundingClientRect();
+              return { topDiff: Math.abs(l.top - r.top), bottomDiff: Math.abs(l.bottom - r.bottom), lH: l.height, rH: r.height };
+            }"""
+        )
+        assert sb_align["bottomDiff"] <= 2.0 and sb_align["topDiff"] <= 2.0, (
+            f"Tab 02 equal-height alignment failed: {sb_align}"
+        )
+
+        # V4.2-05: Assert Dynamic Hero Card 1 + Scenario Fingerprint Bar + 5-Regime Signature Frames!
+        expected_hero_card1 = [
+            (0, "multi_turn_tool_loop", "-94.2%", "34.5 GiB"),
+            (1, "fanout_subagent_tree", "-95.1%", "6.63→0.00 GiB"),
+            (2, "rag_shared_corpus", "+15.9 pp", "37.5→53.4%"),
+            (3, "speculative_branch_prune", "-93.9%", "20.80 GiB"),
+            (4, "mixed_production_diurnal", "-93.2%", "2210→150ms"),
+        ]
+        for tab_idx, reg_key, exp_val, exp_sub in expected_hero_card1:
+            page.locator("#regime-tabs button").nth(tab_idx).click()
+            time.sleep(0.08)
+            hk1_v = page.locator("#hk1-val").inner_text().strip()
+            hk1_s = page.locator("#hk1-sub").inner_text().strip()
+            sfp_t = page.locator("#scenario-fingerprint-bar").inner_text().strip()
+            snap_r = page.evaluate("() => window.RadixPulseApp.getSnapshot().state")
+            rstats_r = page.evaluate("() => window.RadixPulseApp.getLastRenderStats()")
+            assert hk1_v == exp_val, f"[{reg_key}] Hero Card 1 val mismatch: expected {exp_val!r}, got {hk1_v!r}"
+            assert exp_sub in hk1_s, f"[{reg_key}] Hero Card 1 sub mismatch: expected {exp_sub!r} in {hk1_s!r}"
+            assert len(sfp_t) > 10 and "核心痛点" in sfp_t and "主攻机制" in sfp_t, f"[{reg_key}] Fingerprint bar invalid: {sfp_t!r}"
+            assert snap_r["frameIndex"] > 0, f"[{reg_key}] Switching regime landed on frame 0 instead of signature frame!"
+            assert rstats_r["activeRegimeTopology"] == reg_key, f"[{reg_key}] Topology mismatch: {rstats_r}"
 
         # Switch to Tab 3 Scope for KPI & Sweep assertions
         page.evaluate("() => window.RadixPulseApp.setTab('scope')")
