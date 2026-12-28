@@ -97,7 +97,10 @@
         <div class="race-viewport" aria-label="60fps real-time dual-engine Radix-Tree and memory-tier race">
           <div class="viewport-header">
             <div class="vh-row-top">
-              <h2 id="hero-heading" class="vh-title" data-i18n="band1_title">实时双引擎 Radix-Tree 与 L1 / L2 / L3 流体竞速舱</h2>
+              <div class="vh-title-group">
+                <h2 id="hero-heading" class="vh-title" data-i18n="band1_title">实时双引擎 Radix-Tree 与 L1 / L2 / L3 流体竞速舱</h2>
+                <button type="button" id="btn-guide-modal" class="btn-guide-pill" aria-haspopup="dialog" aria-controls="guide-modal" data-i18n="btn_guide">? 读图指南</button>
+              </div>
               <div class="vh-right">
                 <span id="evt-badge" class="event-pill">LLM_STEP</span>
                 <span id="evt-session" class="mono-bright">sess_000 · main</span>
@@ -345,16 +348,16 @@
 
             <div class="sb-control-block" data-sb-block="l1">
               <div class="sb-ctrl-head">
-                <label for="sb-l1-slider" class="deck-label" data-i18n="sb_lbl_l1">4. L1 GPU HBM KV 容量预算</label>
+                <label for="sb-l1-slider" class="deck-label" data-i18n="sb_lbl_l1">4. L1 HBM KV 容量预算</label>
                 <strong id="sb-l1-val" class="mono-bright-inline">1.75 GiB (32,768 tok)</strong>
               </div>
               <input type="range" id="sb-l1-slider" class="sb-range" min="1" max="32" step="0.25" value="1.75" />
               <div class="sb-preset-row">
-                <button type="button" class="sb-chip" data-preset-l1="1.75">7B 等词元墙 1.75G</button>
-                <button type="button" class="sb-chip" data-preset-l1="4">4 GiB 强墙</button>
-                <button type="button" class="sb-chip" data-preset-l1="8">8 GiB 潮汐墙</button>
-                <button type="button" class="sb-chip" data-preset-l1="16">16 GiB 收敛</button>
-                <button type="button" class="sb-chip" data-preset-l1="32">32 GiB 充裕</button>
+                <button type="button" class="sb-chip" data-preset-l1="1.75" data-i18n="sb_l1_p1">7B 等词元墙 1.75G</button>
+                <button type="button" class="sb-chip" data-preset-l1="4" data-i18n="sb_l1_p2">4 GiB 强墙</button>
+                <button type="button" class="sb-chip" data-preset-l1="8" data-i18n="sb_l1_p3">8 GiB 潮汐墙</button>
+                <button type="button" class="sb-chip" data-preset-l1="16" data-i18n="sb_l1_p4">16 GiB 收敛</button>
+                <button type="button" class="sb-chip" data-preset-l1="32" data-i18n="sb_l1_p5">32 GiB 充裕</button>
               </div>
             </div>
 
@@ -369,11 +372,11 @@
             <div class="sb-physics-footer" id="sb-physics-footer" aria-label="2-hop cutoff equation and current model KV parameters">
               <div class="sb-pf-row">
                 <span class="sb-pf-k" data-i18n="sb_pf_eq_lbl">2-Hop 临界公式</span>
-                <code class="sb-pf-eq" id="sb-pf-eq">B* = (blk_B / 1e9 × 1000) / (t_recomp − t_L3_ov − t_L2) = 2.188 GB/s</code>
+                <code class="sb-pf-eq" id="sb-pf-eq">B* = (blk_B/1e6) / (t_recomp − t_L3_ov − t_L2) = 2.188 GB/s</code>
               </div>
               <div class="sb-pf-row sb-pf-hw">
                 <span class="sb-pf-k" data-i18n="sb_pf_hw_lbl">当前模型 KV 块</span>
-                <span class="sb-pf-meta" id="sb-pf-hw">Qwen2.5-7B BF16 · 16-tok = 896 KiB · PCIe 12.34 GB/s · t_L3_ov 0.33 ms</span>
+                <span class="sb-pf-meta" id="sb-pf-hw">Qwen2.5-7B BF16 · 896 KiB/16t · PCIe 12.34G/s · ov 0.33ms</span>
               </div>
             </div>
           </div>
@@ -393,7 +396,7 @@
             <!-- LIVE 140px BANDWIDTH-VS-BLOCK-LATENCY DUAL CURVE SVG -->
             <div class="sb-card sb-curve-card">
               <div class="sb-card-head">
-                <span class="deck-label" data-i18n="sb_curve_title">带宽-块延迟临界交点曲线（Recompute 虚线 vs L3 2-Hop 实线）</span>
+                <span class="deck-label" data-i18n="sb_curve_title">带宽-块延迟临界曲线（Recompute 虚线 vs L3 2-Hop 实线）</span>
                 <span id="sb-blk-ratio" class="mono-dim">—</span>
               </div>
               <div class="svg-wrap svg-open">
@@ -421,7 +424,7 @@
             <!-- PROJECTED TTFT P95 COMPARISON -->
             <div class="sb-card">
               <div class="sb-card-head">
-                <span class="deck-label" data-i18n="sb_proj_title">解析插值推演 TTFT P95（非全事件仿真 · 真实符号含正/负变化）</span>
+                <span class="deck-label" data-i18n="sb_proj_title">解析插值推演 TTFT P95（非全事件实跑 · 含正/负变化）</span>
                 <span id="sb-proj-tag" class="mono-dim">—</span>
               </div>
               <div class="sb-proj-grid">
@@ -679,7 +682,7 @@
               <table class="data-table data-table-compact" id="t32-matrix-table">
                 <thead>
                   <tr>
-                    <th class="num">L1 容量</th>
+                    <th class="num" data-i18n="th_l1_cap">L1 容量</th>
                     <th data-i18n="th_policy">策略</th>
                     <th class="num">sglang:cache_hit_rate</th>
                     <th class="num">Cached / Prompt Tokens</th>
@@ -815,7 +818,7 @@
           <p class="modal-kicker">PHYSICAL MODEL, REAL vLLM EVICTOR &amp; CONSERVATION INVARIANTS</p>
           <h2 id="modal-title" data-i18n="modal_title">物理参数、时延方程、实卡 vLLM 驱逐与四项刚性守恒律</h2>
         </div>
-        <button type="button" id="btn-modal-close" class="btn-ghost" aria-label="Close modal">Esc · 关闭</button>
+        <button type="button" id="btn-modal-close" class="btn-ghost" aria-label="Close modal" data-i18n="btn_modal_close">Esc · 关闭</button>
       </div>
       <div class="modal-body">
         <div class="formula-grid">
@@ -841,6 +844,56 @@
               <li data-i18n="inv_4"><strong>零未来偷看与动态软锁预算</strong>：修改任意 <code>t &gt; t_cut</code> 未来事件后，<code>t ≤ t_cut</code> 全部状态比特级一致；以在线阴影价格 <code>λ_L1</code>、动态预算、残差分位数 <code>Q_ρ</code> 与预取三道门消除静态容量/时长魔法数。</li>
             </ul>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ZERO-CLS HOW-TO-READ VISUAL GUIDE MODAL (3 concise cards + Esc close + 10s Tour CTA) -->
+  <div id="guide-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title" hidden>
+    <div class="modal-sheet modal-sheet-guide" tabindex="-1">
+      <div class="modal-header">
+        <div>
+          <p class="modal-kicker">RADIXPULSE CONSOLE · VISUAL DECODER</p>
+          <h2 id="guide-modal-title" data-i18n="guide_title">读图指南：3 步看懂实时双引擎竞速舱</h2>
+        </div>
+        <button type="button" id="btn-guide-close" class="btn-ghost" aria-label="Close guide modal" data-i18n="btn_modal_close">Esc · 关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="guide-cards-grid">
+          <article class="guide-card guide-card-vs">
+            <div class="guide-card-head">
+              <span class="guide-card-num">01</span>
+              <span class="guide-card-tag" data-i18n="guide_c1_tag">左右双舱对比</span>
+            </div>
+            <h3 data-i18n="guide_c1_title">左 <code>RadixLRU</code> vs 右 <code>PhaseGuard-KV</code></h3>
+            <p data-i18n="guide_c1_body">左右两舱同步回放完全相同的请求流。重点紧盯右上角 <strong>P95</strong> 尾延迟与 <strong>L3 Rd</strong> 读出量：左舱泛红（<code>NVMe QUEUE BOTTLENECK</code>）表示停顿热前缀被冲入慢盘，中轴实时汇总 <code>P95 DELTA</code> 与 <code>L3 SAVED</code>。</p>
+          </article>
+          <article class="guide-card guide-card-tree">
+            <div class="guide-card-head">
+              <span class="guide-card-num">02</span>
+              <span class="guide-card-tag" data-i18n="guide_c2_tag">上半区 Radix-Tree 符号</span>
+            </div>
+            <h3 data-i18n="guide_c2_title">颜色 = 层级 · 图标 = 生命周期动作</h3>
+            <ul class="guide-list">
+              <li data-i18n="guide_c2_li1"><span class="g-dot g-l1"></span>橙红 L1 HBM · <span class="g-dot g-l2"></span>青蓝 L2 DRAM · <span class="g-dot g-l3"></span>琥珀 L3 慢盘</li>
+              <li data-i18n="guide_c2_li2"><strong>琥珀时钟环</strong>：Agent 停顿等工具（<code>TOOL_WAIT</code>），左舱易被误逐</li>
+              <li data-i18n="guide_c2_li3"><strong>绿光环 / 护盾</strong>：在线 <code>λ_L1</code> 动态软锁守住热前缀</li>
+              <li data-i18n="guide_c2_li4"><strong><code>✂ / ×</code> 虚线回收盒</strong>：投机剪枝即刻直收（<code>SHED</code>）死分支</li>
+            </ul>
+          </article>
+          <article class="guide-card guide-card-pool">
+            <div class="guide-card-head">
+              <span class="guide-card-num">03</span>
+              <span class="guide-card-tag" data-i18n="guide_c3_tag">下半区三级流体池</span>
+            </div>
+            <h3 data-i18n="guide_c3_title">L1 / L2 / L3 容量池与 <code>PCIe DMA</code> 预取</h3>
+            <p data-i18n="guide_c3_body">底部三座液位槽严格按字节守恒实时跳动：<strong>L1 HBM</strong>（含绿色软锁区）、<strong>L2 DRAM</strong> 与 <strong>L3 NVMe</strong>（<code>36G</code> 缩放视窗 / <code>256G</code> 配额）。青色向上脉冲代表 <code>PCIe DMA</code> 在工具返回前异步预取热块回 L1，避免阻塞慢盘。</p>
+          </article>
+        </div>
+        <div class="guide-modal-footer">
+          <span class="guide-tip" data-i18n="guide_tip">提示：点击画布可随时暂停/继续，或点击底部书签直达关键因果事件。</span>
+          <button type="button" id="btn-guide-start-tour" class="btn-ctrl btn-guided" data-i18n="guide_btn_tour">▶ 立即开始 10 秒事故导览</button>
         </div>
       </div>
     </div>

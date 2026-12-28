@@ -232,6 +232,14 @@ main, section, .race-viewport, .instrument-panel, .mc-info, .mc-metrics, .teleme
   flex-wrap: wrap;
   gap: 10px 20px;
 }
+.band-head.band-head-split > div {
+  flex: 1 1 520px;
+  min-width: 0;
+}
+.band-head.band-head-split > .btn-ghost {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 
 .band-title-row { display: flex; align-items: baseline; gap: 10px; max-width: 100%; }
 .band-idx {
@@ -375,6 +383,14 @@ main, section, .race-viewport, .instrument-panel, .mc-info, .mc-metrics, .teleme
   min-height: 24px;
 }
 
+.vh-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .vh-title {
   margin: 0;
   font-size: 13.5px;
@@ -386,6 +402,35 @@ main, section, .race-viewport, .instrument-panel, .mc-info, .mc-metrics, .teleme
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+}
+
+.btn-guide-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  line-height: 20px;
+  padding: 0 9px;
+  background: rgba(56, 189, 248, 0.11);
+  color: #7DD3FC;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.btn-guide-pill:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #7DD3FC;
+  color: #F8FAFC;
+}
+.btn-guide-pill:focus-visible {
+  outline: 2px solid var(--sig-l2);
+  outline-offset: 2px;
 }
 
 .signal-legend {
@@ -759,14 +804,18 @@ main, section, .race-viewport, .instrument-panel, .mc-info, .mc-metrics, .teleme
 #timeline-scrubber:focus { outline: none; }
 #timeline-scrubber:focus-visible { outline: 2px solid var(--sig-l2); outline-offset: 4px; }
 
-.bookmark-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.bookmark-btns { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .btn-bookmark {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  line-height: 1;
   background: rgba(30, 41, 59, 0.82);
   border: 1px solid #475569;
   border-left: 2.5px solid #38BDF8;
   border-radius: 2px;
   color: #E2E8F0;
-  padding: 4px 9px;
+  padding: 0 9px;
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 600;
@@ -1727,10 +1776,11 @@ main, section, .race-viewport, .instrument-panel, .mc-info, .mc-metrics, .teleme
 }
 .mono-bright-inline {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .sb-model-strip { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .sb-model-strip .seg-btn { text-align: center; padding: 7px 6px; font-size: 11.5px; }
@@ -1902,7 +1952,7 @@ main, section, .race-viewport, .instrument-panel, .mc-info, .mc-metrics, .teleme
 .sb-bar-list { display: flex; flex-direction: column; gap: 9px; }
 .sb-bar-row {
   display: grid;
-  grid-template-columns: 160px minmax(0, 1fr) 118px;
+  grid-template-columns: 168px minmax(0, 1fr) 134px;
   align-items: center;
   gap: 10px;
 }
@@ -1926,17 +1976,111 @@ main, section, .race-viewport, .instrument-panel, .mc-info, .mc-metrics, .teleme
   background: var(--bg-canvas);
   border-top: 2px solid var(--rule-strong);
   min-width: 0;
+  min-height: 82px;
+  box-sizing: border-box;
 }
 .sb-proj-pg { border-top-color: var(--sig-l1); background: rgba(255, 90, 54, 0.06); }
 .sb-proj-delta { border-top-color: var(--sig-ok); background: rgba(16, 185, 129, 0.06); }
 .sb-proj-delta.is-regress { border-top-color: #F59E0B; background: rgba(245, 158, 11, 0.09); }
 .sb-proj-pol { display: block; font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sb-proj-num { display: block; font-family: var(--font-mono); font-size: 18px; font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums; }
+.sb-proj-num { display: block; font-family: var(--font-mono); font-size: 18px; line-height: 26px; font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sb-proj-pg .sb-proj-num { color: #FF7A5C; }
 .sb-proj-delta .sb-proj-num { color: #34D399; }
 .sb-proj-delta .sb-proj-num.warn-val { color: #FBBF24; }
 .sb-proj-delta .sb-proj-num.fail-val { color: #F87171; }
-.sb-proj-sub { display: block; margin-top: 3px; font-size: 11px; color: var(--ink-secondary); }
+.sb-proj-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* TAB 02 ZERO-CLS DESKTOP LOCK (> 980px: 0.0px vertical height delta across all models/sliders/bypass/langs!) */
+@media (min-width: 981px) {
+  .inversion-meter {
+    height: 124px;
+    min-height: 124px;
+    padding: 13px 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+  .im-top {
+    flex-wrap: nowrap;
+    min-height: 16px;
+    margin-bottom: 5px;
+  }
+  .im-kicker,
+  .im-formula {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .im-kicker { min-width: 0; }
+  .im-formula { flex: 0 0 auto; }
+  .im-headline {
+    font-size: 15px;
+    line-height: 22px;
+    height: 22px;
+    margin-bottom: 5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .im-detail {
+    font-size: 12px;
+    line-height: 1.48;
+    min-height: 36px;
+    max-height: 40px;
+    overflow: hidden;
+  }
+  .sb-card-head {
+    flex-wrap: nowrap;
+    min-height: 18px;
+  }
+  .sb-card-head .deck-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .sb-card-head .mono-dim {
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  .sb-ctrl-head {
+    flex-wrap: nowrap;
+    min-height: 20px;
+  }
+  .sb-ctrl-head .deck-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .sb-ctrl-head .mono-bright-inline,
+  .sb-ctrl-head .mono-dim {
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  .sb-pf-row {
+    flex-wrap: nowrap;
+  }
+  .sb-pf-eq,
+  .sb-pf-meta {
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 
 .gpu-evict-block {
   margin-bottom: 22px;
@@ -2228,6 +2372,112 @@ main, section, .race-viewport, .instrument-panel, .mc-info, .mc-metrics, .teleme
 .inv-list strong { color: var(--ink-primary); }
 .inv-list code { font-family: var(--font-mono); font-size: 11.5px; color: #34D399; }
 
+/* ZERO-CLS HOW-TO-READ VISUAL GUIDE MODAL */
+.modal-sheet-guide { width: min(960px, 100%); }
+.guide-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  padding-top: 16px;
+}
+.guide-card {
+  padding: 15px 16px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--rule-hairline);
+  border-top: 2px solid var(--rule-strong);
+  border-radius: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.guide-card-vs { border-top-color: var(--sig-l1); }
+.guide-card-tree { border-top-color: var(--sig-ok); }
+.guide-card-pool { border-top-color: var(--sig-l2); }
+.guide-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.guide-card-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+.guide-card-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.guide-card-vs .guide-card-tag { color: #FF8A70; background: rgba(255, 90, 54, 0.14); }
+.guide-card-tree .guide-card-tag { color: #34D399; background: rgba(16, 185, 129, 0.14); }
+.guide-card-pool .guide-card-tag { color: #7DD3FC; background: rgba(56, 189, 248, 0.14); }
+.guide-card h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  line-height: 1.35;
+}
+.guide-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+.guide-card code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #EDF2F7;
+  background: rgba(148, 163, 184, 0.14);
+  padding: 1px 4px;
+  border-radius: 2px;
+}
+.guide-card strong { color: var(--ink-primary); }
+.guide-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+.g-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.g-l1 { background: var(--sig-l1); }
+.g-l2 { background: var(--sig-l2); }
+.g-l3 { background: var(--sig-l3); }
+.guide-modal-footer {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule-hairline);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.guide-tip {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
 /* RESPONSIVE BREAKPOINTS (Desktop 1440px -> 1280px -> Tablet 1024px -> Mobile 375px zero overflow & 0px jitter) */
 @media (max-width: 1120px) {
   .top-bar { flex-direction: column; align-items: stretch; gap: 10px; }
@@ -2397,7 +2647,12 @@ main, section, .race-viewport, .instrument-panel, .mc-info, .mc-metrics, .teleme
   .sb-bar-track { grid-column: 1 / -1; grid-row: 2; }
   .sb-bar-num { grid-row: 1; grid-column: 2; }
   .sb-proj-grid { grid-template-columns: minmax(0, 1fr); }
+  .sb-proj-sub { height: auto; white-space: normal; overflow: visible; text-overflow: clip; }
   .sb-toggle-row { flex-direction: column; align-items: flex-start; }
+  .vh-title-group { justify-content: space-between; gap: 8px; }
+  .guide-cards-grid { grid-template-columns: minmax(0, 1fr); }
+  .guide-modal-footer { flex-direction: column; align-items: stretch; }
+  .guide-modal-footer .btn-guided { width: 100%; text-align: center; }
   .mobile-scroll-hint { display: block; }
   .signal-legend { gap: 6px 10px; }
   .deck-group { width: 100%; }
