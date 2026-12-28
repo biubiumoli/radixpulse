@@ -1,5 +1,7 @@
 # RadixPulse v4.2
 
+> **中文文档**：[简体中文 README](./README_CN.md) · [魔搭社区中文主页](https://modelscope.cn/models/biubiumoli/radixpulse)
+
 **SGLang Topic 3.2 Agentic Trace Toolkit (`agentic-trace` / AgentX Weka), Closed-Loop Replayer, Pure-CPU Offline KV-Cache Simulator (`lru` / `slru` / `tlru` / `priority` + `PhaseGuard-KV`), Live `vLLM` `PhaseGuardEvictor` Real-A100 Proof, & Unclamped Interactive Physics Workbench**
 
 Built for **ModelScope AI Hackathon Tour 2027 — Direction 3 · Topic 3.2 (SGLang Community: Inference Economics)** (`Apache-2.0`).
