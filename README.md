@@ -4,6 +4,7 @@
 
 Built for **ModelScope AI Hackathon Tour 2027 — Direction 3 · Topic 3.2 (SGLang Community: Inference Economics)** (`Apache-2.0`).
 
+- **Official ModelScope Hub Mirror (Bidirectional Cross-Link)**: [https://modelscope.cn/models/biubiumoli/radixpulse](https://modelscope.cn/models/biubiumoli/radixpulse) (`Apache-2.0`, synchronized with [https://github.com/biubiumoli/radixpulse](https://github.com/biubiumoli/radixpulse))
 - **Installable Standalone Package**: Pure Python 3.11+ standard library (`pip install -e .`, zero third-party runtime dependencies; `pytest` optional for the **131-case** verification suite — `130` fast + `1` slow end-to-end CLI benchmark; `playwright` optional for 5-viewport layout & E2E verification in `scripts/`).
 - **Live 60fps Dual-Engine Race & Unclamped Physics Workbench (`v4.2`)**: [https://radixpulse-sim.pages.dev/](https://radixpulse-sim.pages.dev/) — features Hero-promoted **`▶ 10 秒看懂完整事故`** walkthrough CTA, live 1-line signed **Causal Narrator Strip**, **Tab 01 Real A100 + vLLM Proof & Core Mechanisms**, **Tab 02 Exact 2-Hop `2.188 GB/s` L3 Inversion Sandbox** (displaying signed analytical interpolations honestly, including positive regressions without clamping), and **Tab 04 SGLang T3.2 Closed-Loop 4-Policy Matrix & Stratified Background Cost Ledger (`214` invocations / `189` summary records)**.
 - **SGLang Topic 3.2 Core Components (`v4.2`)**:
